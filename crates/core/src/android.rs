@@ -195,14 +195,15 @@ pub fn parse_android_duration(v: &str) -> Option<Duration> {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
                 any = true;
-                total += match u {
-                    'W' => Duration::weeks(n),
-                    'D' => Duration::days(n),
-                    'H' => Duration::hours(n),
-                    'M' => Duration::minutes(n),
-                    'S' => Duration::seconds(n),
+                let part = match u {
+                    'W' => Duration::try_weeks(n),
+                    'D' => Duration::try_days(n),
+                    'H' => Duration::try_hours(n),
+                    'M' => Duration::try_minutes(n),
+                    'S' => Duration::try_seconds(n),
                     _ => return None,
                 };
+                total = edit::longer(total, part)?;
             }
         }
     }
@@ -389,8 +390,8 @@ pub fn rows(text: &str, phone: chrono_tz::Tz) -> Option<EventRows> {
     let start = moment_of(m, "DTSTART")?;
     let end = end_of(m, &start);
     let mut main = base_row(m, &start, &doc, phone);
-    let rrules: Vec<String> = m.properties().filter(|l| l.name() == "RRULE").map(|l| l.value().to_string()).collect();
-    let rdates: Vec<Moment> = m.properties().filter(|l| l.name() == "RDATE").flat_map(list_moments).collect();
+    let rrules: Vec<String> = m.properties().filter(|l| l.is("RRULE")).map(|l| l.value().to_string()).collect();
+    let rdates: Vec<Moment> = m.properties().filter(|l| l.is("RDATE")).flat_map(list_moments).collect();
     let recurring = !rrules.is_empty() || !rdates.is_empty();
     if recurring {
         let (e, _, _) = android_time(&end, &doc, phone);
@@ -406,12 +407,11 @@ pub fn rows(text: &str, phone: chrono_tz::Tz) -> Option<EventRows> {
             with_start.extend(rdates);
             main.rdate = Some(date_list(&with_start, &start, &doc, phone));
         }
-        let exrules: Vec<String> =
-            m.properties().filter(|l| l.name() == "EXRULE").map(|l| l.value().to_string()).collect();
+        let exrules: Vec<String> = m.properties().filter(|l| l.is("EXRULE")).map(|l| l.value().to_string()).collect();
         if !exrules.is_empty() {
             main.exrule = Some(exrules.join("\n"));
         }
-        let exdates: Vec<Moment> = m.properties().filter(|l| l.name() == "EXDATE").flat_map(list_moments).collect();
+        let exdates: Vec<Moment> = m.properties().filter(|l| l.is("EXDATE")).flat_map(list_moments).collect();
         if !exdates.is_empty() {
             main.exdate = Some(date_list(&exdates, &start, &doc, phone));
         }
@@ -870,6 +870,7 @@ mod tests {
         assert_eq!(parse_android_duration("P3600S"), Some(Duration::hours(1)));
         assert_eq!(parse_android_duration("P0DT1H0M0S"), Some(Duration::hours(1)));
         assert_eq!(parse_android_duration("P1W"), Some(Duration::weeks(1)));
+        assert_eq!(parse_android_duration("P9223372036854775807S"), None);
         assert_eq!(parse_android_duration("PT"), None);
     }
 }

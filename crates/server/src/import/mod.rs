@@ -71,6 +71,21 @@ pub enum Stop {
     Domain(#[from] DomainError),
 }
 
+/// Drive a started import (`run` and what it does) in the background.
+pub fn spawn<F: Future<Output = Uuid> + Send + 'static>(run: Run, work: impl FnOnce(Run) -> F) {
+    let (pool, id) = (run.pool.clone(), run.id);
+    let work = work(run);
+    tokio::spawn(async move {
+        if crate::guarded(work).await.is_none() {
+            tracing::error!(import = %id, "an import broke off on a bug");
+            let why = "Something went wrong on the server. Running it again continues where it stopped.";
+            if let Err(e) = imports::close_broken(&pool, id, why).await {
+                tracing::warn!(import = %id, error = %e, "could not close an import report");
+            }
+        }
+    });
+}
+
 impl Run {
     /// Start the report for an import into `into`, started by `by`.
     /// `source` is shown on the report and must hold no credential.
@@ -108,7 +123,7 @@ impl Run {
         }
         self.summary.push(CollectionCounts {
             collection_id: Some(c.id),
-            name: display(c),
+            name: c.label().to_string(),
             created_collection: created,
             ..Default::default()
         });
@@ -195,7 +210,7 @@ impl Run {
             Target::Existing(id) => {
                 let c = collections::get(&self.pool, self.into, id).await?;
                 if !c.access.can_write() {
-                    return Err(Stop::Message(format!("{} is read-only for this account", display(&c))));
+                    return Err(Stop::Message(format!("{} is read-only for this account", c.label())));
                 }
                 Some(c)
             }
@@ -204,7 +219,9 @@ impl Run {
         let mut queue = Vec::new();
         for u in uploads {
             if is_zip(&u.bytes) {
-                match unzip(&u.bytes) {
+                let bytes = u.bytes;
+                let unpacked = tokio::task::spawn_blocking(move || unzip(&bytes)).await.expect("unpacking task");
+                match unpacked {
                     Ok(inner) if inner.is_empty() => {
                         self.fail_file(&u.filename, "the zip holds no .ics or .vcf file".into(), b"").await?
                     }
@@ -248,7 +265,7 @@ impl Run {
                 let why = format!(
                     "this is {} file, but {} is {}",
                     if kind == CollectionKind::Calendar { "a calendar" } else { "a contacts" },
-                    display(c),
+                    c.label(),
                     if c.kind == CollectionKind::Calendar { "a calendar" } else { "an address book" },
                 );
                 return self.fail_file(&u.filename, why, &u.bytes).await;
@@ -277,10 +294,6 @@ impl Run {
         }
         Ok(())
     }
-}
-
-fn display(c: &Collection) -> String {
-    if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() }
 }
 
 /// What the report says about an object the store refused.
@@ -368,7 +381,10 @@ fn unzip(bytes: &[u8]) -> Result<Vec<Upload>, String> {
     let mut total = 0u64;
     for i in 0..z.len() {
         let mut f = z.by_index(i).map_err(|_| "the zip does not open".to_string())?;
-        let name = f.name().to_string();
+        let name = match f.name() {
+            Ok(n) => n.into_owned(),
+            Err(_) => String::from_utf8_lossy(f.name_raw()).into_owned(),
+        };
         let lower = name.to_ascii_lowercase();
         if f.is_dir() || !(lower.ends_with(".ics") || lower.ends_with(".vcf")) {
             continue;

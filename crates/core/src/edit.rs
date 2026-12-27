@@ -217,19 +217,19 @@ pub fn set_alarms(text: &str, minutes: &[i64]) -> Result<String, EditError> {
 // Property helpers on one component.
 
 fn props_named<'a>(c: &'a Component, name: &'a str) -> impl Iterator<Item = &'a Line> {
-    c.properties().filter(move |l| l.name() == name)
+    c.properties().filter(move |l| l.is(name))
 }
 
 /// Replace the first `name` property (removing any others), or remove them
 /// all when `line` is `None`. A new property goes after the last property,
 /// before the first sub-component.
 fn set_prop(c: &mut Component, name: &str, line: Option<Line>) {
-    let first = c.items.iter().position(|i| matches!(i, Item::Property(l) if l.name() == name));
+    let first = c.items.iter().position(|i| matches!(i, Item::Property(l) if l.is(name)));
     let mut line = line;
     let mut idx = 0;
     c.items.retain(|i| {
         let keep = match i {
-            Item::Property(l) if l.name() == name => Some(idx) == first && line.is_some(),
+            Item::Property(l) if l.is(name) => Some(idx) == first && line.is_some(),
             _ => true,
         };
         idx += 1;
@@ -275,7 +275,17 @@ fn end_of(c: &Component, start: &Moment) -> Moment {
     if start.is_date() { start.shifted(Duration::days(1)) } else { start.clone() }
 }
 
-/// `P1D`, `PT1H30M`, `-PT15M` (RFC 5545 3.3.6).
+/// The longest duration read (about 400 years): any date plus or minus it
+/// is still a date chrono can hold.
+pub(crate) const MAX_DURATION_DAYS: i64 = 400 * 366;
+
+/// `total` and one more part of a written duration, within the limit.
+pub(crate) fn longer(total: Duration, part: Option<Duration>) -> Option<Duration> {
+    total.checked_add(&part?).filter(|t| t.num_days() <= MAX_DURATION_DAYS)
+}
+
+/// `P1D`, `PT1H30M`, `-PT15M` (RFC 5545 3.3.6). `None` for anything else,
+/// and for a length no event has.
 pub fn parse_duration(v: &str) -> Option<Duration> {
     let v = v.trim();
     let (neg, v) = match v.strip_prefix('-') {
@@ -293,14 +303,15 @@ pub fn parse_duration(v: &str) -> Option<Duration> {
             u => {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
-                total += match (u, in_time) {
-                    ('W', _) => Duration::weeks(n),
-                    ('D', _) => Duration::days(n),
-                    ('H', true) => Duration::hours(n),
-                    ('M', true) => Duration::minutes(n),
-                    ('S', true) => Duration::seconds(n),
+                let part = match (u, in_time) {
+                    ('W', _) => Duration::try_weeks(n),
+                    ('D', _) => Duration::try_days(n),
+                    ('H', true) => Duration::try_hours(n),
+                    ('M', true) => Duration::try_minutes(n),
+                    ('S', true) => Duration::try_seconds(n),
                     _ => return None,
                 };
+                total = longer(total, part)?;
             }
         }
     }
@@ -1020,6 +1031,9 @@ mod tests {
         assert!(out.contains("DTEND:20260105T104500Z") && !out.contains("DURATION"), "{out}");
         assert_eq!(parse_duration("-P1DT2H"), Some(-(Duration::days(1) + Duration::hours(2))));
         assert_eq!(parse_duration("P2W"), Some(Duration::weeks(2)));
+        for huge in ["P9223372036854775807W", "PT9223372036854775807S", "P106751991167D", "P999999D", "-P999999D"] {
+            assert_eq!(parse_duration(huge), None, "{huge}");
+        }
     }
 
     #[test]

@@ -69,7 +69,7 @@ impl VZone {
                 None => None,
             };
             let mut rdates = Vec::new();
-            for l in obs.properties().filter(|l| l.name() == "RDATE") {
+            for l in obs.properties().filter(|l| l.is("RDATE")) {
                 for v in l.value().split(',') {
                     rdates.push(local_date_time(v).ok_or_else(bad)?);
                 }
@@ -221,7 +221,9 @@ fn yearly(rule: &str) -> Result<Yearly, VZoneError> {
     let month = month.ok_or_else(unsupported)?;
     let day = match (byday, bymonthday) {
         (Some(bd), None) => {
-            let (n, wd) = bd.split_at(bd.len().saturating_sub(2));
+            // Not `split_at`: this may be any text, and two bytes from the
+            // end need not be between two characters.
+            let (n, wd) = bd.split_at_checked(bd.len().saturating_sub(2)).ok_or_else(unsupported)?;
             let wd = weekday(wd).ok_or_else(unsupported)?;
             let n: i32 = n.parse().map_err(|_| unsupported())?;
             if n == 0 || n.abs() > 5 {
@@ -296,6 +298,14 @@ mod tests {
 
     fn dt(s: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    #[test]
+    fn odd_rules_are_refused_not_a_panic() {
+        for day in ["1\u{20ac}", "\u{20ac}", "", "M", "-1\u{1f600}"] {
+            let rule = format!("FREQ=YEARLY;BYMONTH=3;BYDAY={day}");
+            assert!(yearly(&rule).is_err(), "{day}");
+        }
     }
 
     #[test]

@@ -56,7 +56,7 @@ pub async fn collections(pool: &PgPool, actor: Actor) -> Result<wire::Collection
                 kind: c.kind.as_str().to_string(),
                 owner: c.owner_name.clone(),
                 owner_name: String::new(),
-                name: if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() },
+                name: c.label().to_string(),
                 description: c.description,
                 color: c.color,
                 components: c.components,
@@ -95,6 +95,8 @@ struct ChangeRow {
     seq: i64,
     body: Option<String>,
     layer: Option<Json<UserLayer>>,
+    /// Another change comes after this one.
+    more: bool,
 }
 
 /// The changes to a collection after `since`, oldest first, at most
@@ -120,46 +122,41 @@ pub async fn changes(pool: &PgPool, actor: Actor, collection: Uuid, since: Optio
         None => 0,
     };
     let rows: Vec<ChangeRow> = sqlx::query_as(
-        "SELECT ch.name, ch.seq, o.body, l.layer FROM (
-            SELECT DISTINCT ON (name) name, sequence AS seq FROM changes
-            WHERE collection_id = $1 AND sequence > $2 ORDER BY name, sequence DESC
-         ) ch
-         LEFT JOIN objects o ON o.collection_id = $1 AND o.name = ch.name
-         LEFT JOIN user_layers l ON l.object_id = o.id AND l.principal_id = $3
-         WHERE NOT ($4 AND o.body IS NULL)
-         ORDER BY ch.seq LIMIT $5",
+        "SELECT name, seq, body, layer, more FROM (
+            SELECT ch.name, ch.seq, o.body, l.layer,
+                   COALESCE(sum(octet_length(o.body)) OVER (ORDER BY ch.seq ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW), 0) AS before,
+                   lead(ch.seq) OVER (ORDER BY ch.seq) IS NOT NULL AS more
+            FROM (
+                SELECT DISTINCT ON (name) name, sequence AS seq FROM changes
+                WHERE collection_id = $1 AND sequence > $2 ORDER BY name, sequence DESC
+            ) ch
+            LEFT JOIN objects o ON o.collection_id = $1 AND o.name = ch.name
+            LEFT JOIN user_layers l ON l.object_id = o.id AND l.principal_id = $3
+            WHERE NOT ($4 AND o.body IS NULL)
+         ) c WHERE before < $6 ORDER BY seq LIMIT $5",
     )
     .bind(collection)
     .bind(from)
     .bind(actor)
     .bind(since.is_none())
-    .bind(limit as i64 + 1)
+    .bind(limit as i64)
+    .bind(BATCH_BYTES as i64)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
 
-    let mut out = Batch {
+    // Cut short: the newest revision in the batch is where to go on.
+    let cut = rows.last().filter(|r| r.more).map(|r| r.seq);
+    Ok(Batch {
         collection: collection.to_string(),
         since: State(from),
-        state: State(token),
-        changes: Vec::new(),
-        more: false,
-    };
-    let mut bytes = 0;
-    for r in rows {
-        let full = out.changes.len() == limit || (!out.changes.is_empty() && bytes >= BATCH_BYTES);
-        if full {
-            out.more = true;
-            break;
-        }
-        let body = r.body.map(|b| served_body(b, r.layer));
-        bytes += body.as_ref().map_or(0, String::len);
-        out.changes.push(Change { name: r.name, revision: State(r.seq), body });
-    }
-    if out.more {
-        out.state = out.changes.last().map(|c| c.revision).unwrap_or(State(from));
-    }
-    Ok(out)
+        state: State(cut.unwrap_or(token)),
+        changes: rows
+            .into_iter()
+            .map(|r| Change { name: r.name, revision: State(r.seq), body: r.body.map(|b| served_body(b, r.layer)) })
+            .collect(),
+        more: cut.is_some(),
+    })
 }
 
 /// The object as the actor sees it, its stored shared body and revision.

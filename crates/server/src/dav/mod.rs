@@ -5,6 +5,8 @@
 pub mod auth;
 mod props;
 
+use std::collections::HashMap;
+
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -469,7 +471,9 @@ async fn get(ctx: &Ctx<'_>, target: &Target) -> Out {
 }
 
 fn precondition(headers: &HeaderMap) -> Precondition {
-    let h = |n: header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string());
+    // A condition that cannot be read still is one: it then matches no
+    // ETag, where leaving it out would overwrite whatever is there.
+    let h = |n: header::HeaderName| headers.get(n).map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_string());
     if let Some(m) = h(header::IF_MATCH) {
         return if m == "*" { Precondition::IfMatchAny } else { Precondition::IfMatch(m) };
     }
@@ -630,13 +634,32 @@ async fn multiget(ctx: &Ctx<'_>, c: &Collection, req: &PropRequest, hrefs: &[Str
         wanted.push((h.clone(), name));
     }
     let names: Vec<String> = wanted.iter().filter_map(|(_, n)| n.clone()).collect();
-    let found = objects::get_many(&ctx.st.pool, ctx.actor(), c.id, &names).await?;
+    let found: HashMap<String, objects::Served> = objects::get_many(&ctx.st.pool, ctx.actor(), c.id, &names)
+        .await?
+        .into_iter()
+        .map(|s| (s.meta.name.clone(), s))
+        .collect();
     let mut ms = Multistatus::default();
     for (href, name) in wanted {
-        match name.and_then(|n| found.iter().find(|s| s.meta.name == n)) {
+        match name.and_then(|n| found.get(&n)) {
             Some(s) => ms.responses.push(object_response(c, &s.meta, Some(&s.body), &me, req)),
             None => ms.responses.push(DavResponse::Status { href, status: 404 }),
         }
     }
     multistatus(ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_condition_is_not_no_condition() {
+        let mut h = HeaderMap::new();
+        assert!(matches!(precondition(&h), Precondition::None));
+        h.insert(header::IF_MATCH, axum::http::HeaderValue::from_bytes(b"\"\xe9\"").unwrap());
+        assert!(matches!(precondition(&h), Precondition::IfMatch(_)), "it must not overwrite");
+        h.insert(header::IF_MATCH, axum::http::HeaderValue::from_static("*"));
+        assert!(matches!(precondition(&h), Precondition::IfMatchAny));
+    }
 }

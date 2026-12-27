@@ -63,7 +63,27 @@ pub enum DomainError {
     #[error("invalid sync token")]
     BadSyncToken,
     #[error(transparent)]
-    Db(#[from] sqlx::Error),
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for DomainError {
+    /// Text Postgres cannot hold (a NUL character) is the sender's mistake,
+    /// in any field, not a failure of the database.
+    fn from(e: sqlx::Error) -> Self {
+        match e.as_database_error().and_then(|d| d.code()) {
+            Some(c) if c == "22021" => DomainError::Invalid("a character that cannot be stored".into()),
+            _ => DomainError::Db(e),
+        }
+    }
+}
+
+/// A domain message (`a name of at most 100 characters`) as a sentence.
+pub fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + if s.ends_with('.') { "" } else { "." },
+        None => String::new(),
+    }
 }
 
 pub type Result<T> = std::result::Result<T, DomainError>;

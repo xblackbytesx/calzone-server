@@ -55,7 +55,7 @@ async fn everything(st: &AppState, user: &WebUser) -> Result<Vec<Collection>, We
 }
 
 fn name(c: &Collection, a: &'static i18n::A) -> String {
-    let n = if c.display_name.is_empty() { &c.slug } else { &c.display_name };
+    let n = c.label();
     let kind = if c.kind == CollectionKind::Calendar { a.word_calendar } else { a.word_book };
     if c.access == Access::Owner { format!("{n} ({kind})") } else { format!("{n} ({kind}, {})", c.owner_name) }
 }

@@ -366,7 +366,7 @@ fn project(text: &str) -> Option<Projected> {
         return None;
     }
     let v: CardView = card::read(text).ok()?;
-    let lines = |name: &str| c.properties().filter(|l| l.name() == name).collect::<Vec<_>>();
+    let lines = |name: &str| c.properties().filter(|l| l.is(name)).collect::<Vec<_>>();
     let (mut phones, mut phone_rows) = (Vec::new(), Vec::new());
     for (line, t) in lines("TEL").into_iter().zip(&v.phones) {
         if t.value.trim().is_empty() {

@@ -83,6 +83,11 @@ fn from_row(r: Row) -> Option<Collection> {
 }
 
 impl Collection {
+    /// The name shown: its display name, or its slug without one.
+    pub fn label(&self) -> &str {
+        if self.display_name.is_empty() { &self.slug } else { &self.display_name }
+    }
+
     /// Filled by the server (a subscription or Birthdays): nobody edits
     /// its events, whatever their access; their own reminders aside.
     pub fn filled(&self) -> bool {

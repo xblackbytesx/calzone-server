@@ -222,11 +222,12 @@ fn field(line: &Line) -> String {
 }
 
 fn single(component: &str, field: &str) -> bool {
-    if component == "VCARD" {
-        CARD_SINGLE.contains(&field)
-    } else {
-        field == TIME || CALENDAR_SINGLE.contains(&field) || BOOKKEEPING.contains(&field)
-    }
+    BOOKKEEPING.contains(&field)
+        || if component == "VCARD" {
+            CARD_SINGLE.contains(&field)
+        } else {
+            field == TIME || CALENDAR_SINGLE.contains(&field)
+        }
 }
 
 /// A sub-component's identity among its siblings. Components with a UID go
@@ -764,5 +765,24 @@ mod tests {
                 assert!(got.contains(l), "round {round}: {l} lost");
             }
         }
+    }
+
+    /// Every save rewrites REV (and some PRODID): both sides always differ,
+    /// and a card holds one of each.
+    #[test]
+    fn a_merged_card_has_one_rev() {
+        let card = |rev: &str, app: &str, extra: &str| {
+            format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:{app}\r\nUID:c1\r\nFN:Anna\r\nREV:{rev}\r\n{extra}END:VCARD\r\n"
+            )
+        };
+        let base = card("20260101T000000Z", "one", "");
+        let mine = card("20260102T000000Z", "phone", "TEL:+31 6 1234 5678\r\n");
+        let theirs = card("20260103T000000Z", "web", "NOTE:Neighbor\r\n");
+        let m = merge(Some(&base), Some(&mine), Some(&theirs)).unwrap();
+        let text = m.text.unwrap();
+        assert_eq!((text.matches("REV:").count(), text.matches("PRODID:").count()), (1, 1), "{text}");
+        assert!(text.contains("REV:20260103") && text.contains("TEL:") && text.contains("NOTE:"));
+        assert!(m.conflicts.is_empty(), "bookkeeping is not a conflict");
     }
 }

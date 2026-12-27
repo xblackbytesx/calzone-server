@@ -42,6 +42,7 @@ pub fn public_address(ip: IpAddr) -> bool {
                 || o[0] == 0
                 || (o[0] == 100 && (64..=127).contains(&o[1])) // shared / CGNAT
                 || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // benchmarking, used inside networks
                 || o[0] >= 240)
         }
         IpAddr::V6(v) => {
@@ -54,6 +55,10 @@ pub fn public_address(ip: IpAddr) -> bool {
                 || v.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link-local
+                || (s[0] & 0xffc0) == 0xfec0 // site-local, the old private range
+                || s[..6] == [0; 6] // IPv4-compatible
+                || s[0] == 0x2002 // 6to4 to any IPv4
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo, the same
                 || (s[0] == 0x64 && s[1] == 0xff9b)) // NAT64 to anything
         }
     }
@@ -202,7 +207,7 @@ pub async fn refresh(pool: &PgPool, sub: &Subscription, allow_private: bool) -> 
                         .await;
                         return Outcome::Updated(r);
                     }
-                    Err(crate::domain::DomainError::Invalid(why)) => Outcome::Failed(capitalized(&why)),
+                    Err(crate::domain::DomainError::Invalid(why)) => Outcome::Failed(crate::domain::sentence(&why)),
                     Err(e) => {
                         tracing::warn!(collection = %sub.collection_id, error = %e, "feeds: replace failed");
                         Outcome::Failed("Something went wrong on the server; the last good copy is kept.".into())
@@ -217,14 +222,6 @@ pub async fn refresh(pool: &PgPool, sub: &Subscription, allow_private: bool) -> 
     outcome
 }
 
-fn capitalized(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + if s.ends_with('.') { "" } else { "." },
-        None => String::new(),
-    }
-}
-
 /// Every minute: refresh what is due, a few at a time.
 pub fn spawn_refresher(pool: PgPool, allow_private: bool) {
     tokio::spawn(async move {
@@ -234,8 +231,21 @@ pub fn spawn_refresher(pool: PgPool, allow_private: bool) {
             match subscriptions::due(&pool, 10).await {
                 Ok(due) => {
                     for sub in due {
-                        if let Outcome::Failed(why) = refresh(&pool, &sub, allow_private).await {
-                            tracing::info!(collection = %sub.collection_id, reason = %why, "feeds: refresh failed; last good copy kept");
+                        let collection = sub.collection_id;
+                        let refreshed = {
+                            let pool = pool.clone();
+                            crate::guarded(async move { refresh(&pool, &sub, allow_private).await }).await
+                        };
+                        match refreshed {
+                            Some(Outcome::Failed(why)) => {
+                                tracing::info!(%collection, reason = %why, "feeds: refresh failed; last good copy kept");
+                            }
+                            Some(_) => {}
+                            None => {
+                                tracing::error!(%collection, "feeds: a refresh broke off on a bug; last good copy kept");
+                                let why = "Something went wrong on the server; the last good copy is kept.";
+                                let _ = subscriptions::record_failure(&pool, collection, why).await;
+                            }
                         }
                     }
                 }
@@ -266,10 +276,23 @@ mod tests {
             "fe80::1",
             "::ffff:192.168.1.1",
             "64:ff9b::a00:1",
+            "198.18.0.1",
+            "198.19.255.1",
+            "fec0::1",
+            "::10.0.0.1",
+            "2002:a00:1::1",
+            "2001:0:a00:1::1",
         ] {
             assert!(!public_address(bad.parse().unwrap()), "{bad}");
         }
-        for good in ["8.8.8.8", "142.250.180.14", "2a00:1450:400e:80d::200e", "::ffff:8.8.8.8"] {
+        for good in [
+            "8.8.8.8",
+            "142.250.180.14",
+            "2a00:1450:400e:80d::200e",
+            "2001:4860:4860::8888",
+            "198.20.0.1",
+            "::ffff:8.8.8.8",
+        ] {
             assert!(public_address(good.parse().unwrap()), "{good}");
         }
     }

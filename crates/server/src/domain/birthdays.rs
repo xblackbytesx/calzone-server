@@ -398,10 +398,12 @@ pub async fn rebuild_changed(pool: &PgPool) -> Result<usize> {
     .await?;
     let mut n = 0;
     for id in ids {
-        match rebuild(pool, id).await {
-            Ok(true) => n += 1,
-            Ok(false) | Err(DomainError::NotFound) => {}
-            Err(e) => tracing::warn!(error = %e, "birthdays: a rebuild failed"),
+        let own = pool.clone();
+        match crate::guarded(async move { rebuild(&own, id).await }).await {
+            Some(Ok(true)) => n += 1,
+            Some(Ok(false) | Err(DomainError::NotFound)) => {}
+            Some(Err(e)) => tracing::warn!(error = %e, "birthdays: a rebuild failed"),
+            None => tracing::error!(collection = %id, "birthdays: a rebuild broke off on a bug"),
         }
     }
     Ok(n)
@@ -482,7 +484,7 @@ pub async fn manual(pool: &PgPool, actor: Actor) -> Result<Vec<ManualEvent>> {
         if !c.access.can_write() || c.filled() {
             continue;
         }
-        let calendar = if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() };
+        let calendar = c.label().to_string();
         for s in super::objects::all(pool, actor, c.id).await? {
             let Some(m) = birthdays::manual(&s.body) else { continue };
             let (month, day) = (m.start.month(), m.start.day());

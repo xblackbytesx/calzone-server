@@ -77,10 +77,7 @@ pub async fn occurrences(
             continue;
         }
         let color = p.color.clone().or(c.color.clone()).unwrap_or_else(|| DEFAULT_COLOR.into());
-        let calendar = p
-            .display_name
-            .clone()
-            .unwrap_or_else(|| if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() });
+        let calendar = p.display_name.clone().unwrap_or_else(|| c.label().to_string());
         let names: Vec<String> =
             objects::in_range(pool, actor, c.id, from, to).await?.into_iter().map(|m| m.name).collect();
         for s in objects::get_many(pool, actor, c.id, &names).await? {
@@ -541,13 +538,12 @@ pub async fn undo(pool: &PgPool, actor: Actor, change_id: Uuid) -> Result<()> {
         return Err(DomainError::NotFound);
     }
     let mut tx = pool.begin().await?;
-    // Lock every collection involved, in a fixed order.
+    // Lock every collection involved, in id order like `write_set`, so the
+    // two never wait on each other.
+    let ids: std::collections::BTreeSet<Uuid> = rows.iter().map(|r| r.1).collect();
     let mut locks = BTreeMap::new();
-    for (_, c, ..) in &rows {
-        if !locks.contains_key(c) {
-            let l = lock(&mut tx, actor, *c).await?;
-            locks.insert(*c, l);
-        }
+    for id in ids {
+        locks.insert(id, lock(&mut tx, actor, id).await?);
     }
     for (_, c, name, before_body, _, after) in &rows {
         let now: Option<(i64, String)> =
@@ -671,9 +667,7 @@ pub async fn detail(
         recurring: d.recurring,
         alarm: d.alarm,
         alarm_kept: d.alarm_kept,
-        calendar: prefs
-            .display_name
-            .unwrap_or_else(|| if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() }),
+        calendar: prefs.display_name.unwrap_or_else(|| c.label().to_string()),
         owner: super::accounts::get(pool, c.owner_id)
             .await
             .map(|a| a.label().to_string())

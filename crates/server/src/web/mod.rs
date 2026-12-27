@@ -1,6 +1,5 @@
-//! The web app's admin pages (phase 1 step 5): server-rendered askama
-//! pages, enhanced with HTMX (decision 11). The calendar itself arrives in
-//! phase 2.
+//! The web app: server-rendered askama pages, enhanced with HTMX (decision
+//! 11), and the calendar page with its small JSON API (`/api/`).
 //!
 //! No inline script or style anywhere (the CSP forbids both); HTMX and the
 //! small `app.js` are served from here, with HTMX's inline indicator styles
@@ -33,7 +32,7 @@ use axum::routing::{get, post};
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
-use crate::domain::DomainError;
+use crate::domain::{DomainError, sentence};
 use session::WebUser;
 
 /// The web routes. With the DAV door on, `/` also answers PROPFIND (its
@@ -214,22 +213,18 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
     // Not `no-referrer`: under it browsers send `Origin: null` on form posts,
     // which the check above refuses.
     h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    // Pages hold people's own data, some of it shown once (passphrases,
+    // recovery codes): nothing stays in a cache or behind the back button
+    // after signing out. Static files, photos and feeds set their own.
+    h.entry(CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     resp
 }
 
 /// The reader's language for a message the handler could not translate:
 /// their setting when signed in (or half way), else the browser's.
 async fn request_lang(st: &AppState, headers: &HeaderMap) -> calzone_core::quickadd::Lang {
-    let token = headers
-        .get_all(axum::http::header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|kv| kv.trim().split_once('='))
-        .find(|(k, _)| *k == session::COOKIE_NAME)
-        .map(|(_, v)| v.to_string());
     let mut setting = None;
-    if let Some(t) = token {
+    if let Some(t) = session::token(headers) {
         let account = match crate::domain::accounts::session_user(&st.pool, &t).await {
             Ok(Some(a)) => Some(a),
             _ => crate::domain::accounts::pending_user(&st.pool, &t).await.ok().flatten(),
@@ -288,12 +283,12 @@ impl From<DomainError> for WebError {
                 StatusCode::BAD_REQUEST,
                 "Use 1 to 64 lowercase letters, digits, dots, dashes or underscores.".to_string(),
             ),
-            DomainError::Invalid(m) => (StatusCode::BAD_REQUEST, capitalize(&m)),
+            DomainError::Invalid(m) => (StatusCode::BAD_REQUEST, sentence(&m)),
             DomainError::Db(e) => {
                 tracing::error!(error = %e, "web: database error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the server.".to_string())
             }
-            other => (StatusCode::BAD_REQUEST, capitalize(&other.to_string())),
+            other => (StatusCode::BAD_REQUEST, sentence(&other.to_string())),
         };
         let key = match status {
             StatusCode::NOT_FOUND => Some("not_found"),
@@ -304,14 +299,6 @@ impl From<DomainError> for WebError {
             _ => None,
         };
         WebError { status, message: msg, key }
-    }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + if s.ends_with('.') { "" } else { "." },
-        None => String::new(),
     }
 }
 
@@ -466,7 +453,7 @@ mod tests {
 
     #[test]
     fn messages() {
-        assert_eq!(capitalize("a label of 1 to 100 characters"), "A label of 1 to 100 characters.");
+        assert_eq!(sentence("a label of 1 to 100 characters"), "A label of 1 to 100 characters.");
         assert_eq!(escape("<a href=\"x\">'"), "&lt;a href=&quot;x&quot;&gt;&#39;");
     }
 }

@@ -36,7 +36,13 @@ pub async fn feed(State(st): State<AppState>, Path(file): Path<String>, headers:
     if token.is_empty() || token.len() > 100 {
         return (StatusCode::NOT_FOUND, "Not found.").into_response();
     }
-    let p = match links::published(&st.pool, token, busy_title).await {
+    let has = |etag: &str| {
+        headers
+            .get(IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(',').any(|e| e.trim().trim_start_matches("W/") == etag))
+    };
+    let p = match links::published(&st.pool, token, busy_title, has).await {
         Ok(p) => p,
         Err(DomainError::NotFound) => return (StatusCode::NOT_FOUND, "Not found.").into_response(),
         Err(e) => {
@@ -55,18 +61,12 @@ pub async fn feed(State(st): State<AppState>, Path(file): Path<String>, headers:
     {
         h.insert(LAST_MODIFIED, v);
     }
-    let fresh = headers
-        .get(IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|e| e.trim().trim_start_matches("W/") == p.etag));
-    if fresh {
-        return (StatusCode::NOT_MODIFIED, h).into_response();
-    }
+    let Some(body) = p.body else { return (StatusCode::NOT_MODIFIED, h).into_response() };
     h.insert(CONTENT_TYPE, HeaderValue::from_static("text/calendar; charset=utf-8"));
     if let Ok(v) = HeaderValue::from_str(&format!("inline; filename=\"{}\"", p.file_name.replace('"', ""))) {
         h.insert(CONTENT_DISPOSITION, v);
     }
-    (h, p.body).into_response()
+    (h, body).into_response()
 }
 
 /// The person's language for messages made here.
@@ -162,18 +162,10 @@ pub async fn subscribe(
             // Nothing half made: the new calendar goes again.
             let _ = collections::delete(&st.pool, u.id(), c.id).await;
             match e {
-                DomainError::Invalid(why) => Err(fail(capitalized(&why))),
+                DomainError::Invalid(why) => Err(fail(crate::domain::sentence(&why))),
                 other => Err(other.into()),
             }
         }
-    }
-}
-
-fn capitalized(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + if s.ends_with('.') { "" } else { "." },
-        None => String::new(),
     }
 }
 

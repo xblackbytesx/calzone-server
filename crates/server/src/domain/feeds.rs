@@ -120,7 +120,8 @@ pub async fn revoke(pool: &PgPool, actor: Actor, link: Uuid) -> Result<()> {
 /// A feed as served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Published {
-    pub body: String,
+    /// None: the reader already has this version.
+    pub body: Option<String>,
     /// Strong, quotes included: changes with every write to the calendar.
     pub etag: String,
     pub last_modified: Option<DateTime<Utc>>,
@@ -129,8 +130,15 @@ pub struct Published {
 
 /// The feed behind a token, or `NotFound`. `busy_title` names busy
 /// entries from the language setting of whoever made the link (feed
-/// readers send no useful language). Shared bodies only: no one's reminders.
-pub async fn published(pool: &PgPool, token: &str, busy_title: fn(Option<&str>) -> &'static str) -> Result<Published> {
+/// readers send no useful language). Shared bodies only: no one's
+/// reminders. `has` says whether the reader has a version, by its ETag:
+/// readers ask every few minutes, and mostly nothing changed.
+pub async fn published(
+    pool: &PgPool,
+    token: &str,
+    busy_title: fn(Option<&str>) -> &'static str,
+    has: impl Fn(&str) -> bool,
+) -> Result<Published> {
     let row: Option<FeedRow> = sqlx::query_as(
         "SELECT l.id, c.id, l.detail, c.display_name, c.slug, c.sequence, cr.language FROM feed_links l
          JOIN collections c ON c.id = l.collection_id
@@ -143,22 +151,23 @@ pub async fn published(pool: &PgPool, token: &str, busy_title: fn(Option<&str>) 
     .await?;
     let (link, collection, detail, display, slug, sequence, language) = row.ok_or(DomainError::NotFound)?;
     sqlx::query("UPDATE feed_links SET last_used_at = now() WHERE id = $1").bind(link).execute(pool).await?;
-    let bodies: Vec<String> =
-        sqlx::query_scalar("SELECT body FROM objects WHERE collection_id = $1 AND kind = 'VEVENT' ORDER BY name")
-            .bind(collection)
-            .fetch_all(pool)
-            .await?;
+    let detail = if detail == "busy" { Detail::Busy } else { Detail::Full };
+    let etag = format!("\"{sequence}-{}\"", if detail == Detail::Busy { "busy" } else { "full" });
     let last_modified: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT max(updated_at) FROM objects WHERE collection_id = $1")
             .bind(collection)
             .fetch_one(pool)
             .await?;
-    let detail = if detail == "busy" { Detail::Busy } else { Detail::Full };
-    let name = if display.is_empty() { slug.clone() } else { display };
-    Ok(Published {
-        body: feed::publish(&name, &bodies, detail, busy_title(language.as_deref())),
-        etag: format!("\"{sequence}-{}\"", if detail == Detail::Busy { "busy" } else { "full" }),
-        last_modified,
-        file_name: format!("{slug}.ics"),
-    })
+    let body = if has(&etag) {
+        None
+    } else {
+        let bodies: Vec<String> =
+            sqlx::query_scalar("SELECT body FROM objects WHERE collection_id = $1 AND kind = 'VEVENT' ORDER BY name")
+                .bind(collection)
+                .fetch_all(pool)
+                .await?;
+        let name = if display.is_empty() { slug.clone() } else { display };
+        Some(feed::publish(&name, &bodies, detail, busy_title(language.as_deref())))
+    };
+    Ok(Published { body, etag, last_modified, file_name: format!("{slug}.ics") })
 }

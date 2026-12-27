@@ -189,6 +189,113 @@ async fn login_throttle_and_origin_check() {
     db.drop().await;
 }
 
+/// Guesses sent at the same moment share one budget: none of them has failed
+/// yet when the others arrive, so counting afterwards would let all through.
+#[tokio::test]
+async fn parallel_guesses_share_one_budget() {
+    let Some(db) = Db::new().await else { return };
+    setup(&db).await;
+    let app = db.app();
+    let guesses: Vec<_> = (0..12)
+        .map(|i| {
+            let app = app.clone();
+            tokio::spawn(async move { Browser::new(&app).login("bob", &format!("guess {i}")).await.status.as_u16() })
+        })
+        .collect();
+    let mut statuses = Vec::new();
+    for g in guesses {
+        statuses.push(g.await.unwrap());
+    }
+    assert_eq!(statuses.iter().filter(|s| **s == 401).count(), 5, "{statuses:?}");
+    assert_eq!(statuses.iter().filter(|s| **s == 429).count(), 7, "{statuses:?}");
+    // Right logins cost nothing, however many there are.
+    for _ in 0..12 {
+        assert_eq!(Browser::new(&app).login("anna", "anna passphrase").await.status, StatusCode::SEE_OTHER);
+    }
+    db.drop().await;
+}
+
+/// A stolen session must not get to guess the passphrase or a code without
+/// end on the settings page.
+#[tokio::test]
+async fn security_settings_have_a_guess_budget() {
+    let Some(db) = Db::new().await else { return };
+    setup(&db).await;
+    let app = db.app();
+    let mut b = Browser::new(&app);
+    b.login("bob", "bob passphrase").await;
+    let change =
+        |current: &'static str| [("current", current), ("new", "a new passphrase"), ("repeat", "a new passphrase")];
+    for _ in 0..5 {
+        assert_eq!(b.post("/settings/passphrase", &change("nope")).await.status, StatusCode::FORBIDDEN);
+    }
+    let r = b.post("/settings/passphrase", &change("bob passphrase")).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "even the right one, once the budget is spent");
+    let login = Browser::new(&app).login("bob", "bob passphrase").await;
+    assert_eq!(login.status, StatusCode::SEE_OTHER, "a budget of its own: the person can still log in");
+
+    let app = db.app();
+    let mut a = Browser::new(&app);
+    a.login("anna", "anna passphrase").await;
+    let secret = base32_decode(&code_in(&a.get("/settings/two-factor").await.body, "totp-secret"));
+    assert_eq!(a.post("/settings/two-factor", &[("code", &totp(&secret, 0))]).await.status, StatusCode::OK);
+    for i in 0..5 {
+        let r = if i % 2 == 0 {
+            a.post("/settings/two-factor/recovery", &[("code", "123456")]).await
+        } else {
+            a.post("/settings/two-factor/off", &[("passphrase", "nope"), ("code", "123456")]).await
+        };
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+    }
+    let r = a.post("/settings/two-factor/recovery", &[("code", &totp(&secret, 1))]).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    db.drop().await;
+}
+
+/// Two loads of the setup page at once show one secret; otherwise one of
+/// them would show a QR code that never works.
+#[tokio::test]
+async fn two_factor_setup_makes_one_secret() {
+    let Some(db) = Db::new().await else { return };
+    let (anna, _) = setup(&db).await;
+    let key = [42u8; 32];
+    // Six open connections, so the loads really run at the same time.
+    let mut open = Vec::new();
+    for _ in 0..6 {
+        open.push(db.pool.acquire().await.unwrap());
+    }
+    drop(open);
+    let loads: Vec<_> = (0..6)
+        .map(|_| {
+            let pool = db.pool.clone();
+            tokio::spawn(
+                async move { calzone_server::domain::two_factor::begin_setup(&pool, &key, anna).await.unwrap() },
+            )
+        })
+        .collect();
+    let mut secrets = std::collections::HashSet::new();
+    for l in loads {
+        secrets.insert(l.await.unwrap());
+    }
+    assert_eq!(secrets.len(), 1);
+    db.drop().await;
+}
+
+/// Private pages are never stored; static files keep their own rule.
+#[tokio::test]
+async fn private_pages_are_not_cached() {
+    let Some(db) = Db::new().await else { return };
+    setup(&db).await;
+    let app = db.app();
+    let mut b = Browser::new(&app);
+    b.login("bob", "bob passphrase").await;
+    for page in ["/settings", "/devices", "/contacts", "/api/calendars"] {
+        assert_eq!(b.get(page).await.header("cache-control").as_deref(), Some("no-store"), "{page}");
+    }
+    assert_eq!(b.get("/static/app.css").await.header("cache-control").as_deref(), Some("no-cache"));
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn collections_create_edit_share_delete() {
     let Some(db) = Db::new().await else { return };
@@ -711,6 +818,16 @@ async fn keep_me_signed_in() {
     assert_eq!(r.status, StatusCode::OK);
     assert!(!r.header("set-cookie").unwrap().contains("Max-Age"));
     assert!(expiry("bob").await <= 12.0);
+
+    // And the long one long (decision 33).
+    let change = [("current", "anna passphrase"), ("new", "anna passphrase 2"), ("repeat", "anna passphrase 2")];
+    let r = long.post("/settings/passphrase", &change).await;
+    assert!(r.header("set-cookie").unwrap().contains("Max-Age=2592000"));
+    assert!(expiry("anna").await > 29.0 * 24.0);
+    accounts::set_passphrase(&db.pool, principals::by_name(&db.pool, "anna").await.unwrap().id, "anna passphrase")
+        .await
+        .unwrap();
+    long.post("/login", &[("name", "anna"), ("passphrase", "anna passphrase"), ("remember", "on")]).await;
 
     // Through two-factor, the choice carries over to the full session.
     let s = base32_decode(&code_in(&long.get("/settings/two-factor").await.body, "totp-secret"));

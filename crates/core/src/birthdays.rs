@@ -95,7 +95,7 @@ fn anniversary(text: &str) -> Option<Birthday> {
     {
         return Some(b);
     }
-    c.properties().filter(|l| l.name() == "X-ABDATE").find_map(|l| {
+    c.properties().filter(|l| l.is("X-ABDATE")).find_map(|l| {
         let g = l.group()?;
         let labeled = c.properties().any(|x| {
             x.name() == "X-ABLABEL"

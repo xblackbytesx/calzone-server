@@ -7,10 +7,10 @@
 
 use std::fmt;
 
-use quick_xml::NsReader;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::Event;
 use quick_xml::name::ResolveResult;
+use quick_xml::{NsReader, XmlVersion};
 
 pub const DAV: &str = "DAV:";
 pub const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
@@ -93,7 +93,7 @@ fn bad(e: impl fmt::Display) -> XmlError {
 
 /// Parse a document into its root element.
 pub fn parse(input: &[u8]) -> Result<Element, XmlError> {
-    let mut reader = NsReader::from_reader(input);
+    let mut reader = NsReader::from_str(std::str::from_utf8(input).map_err(bad)?);
     let mut stack: Vec<Element> = Vec::new();
     let mut root: Option<Element> = None;
     loop {
@@ -107,21 +107,21 @@ pub fn parse(input: &[u8]) -> Result<Element, XmlError> {
                     return Err(XmlError::TooDeep);
                 }
                 let ns = match ns {
-                    ResolveResult::Bound(n) => String::from_utf8_lossy(n.as_ref()).into_owned(),
+                    ResolveResult::Bound(n) => n.as_ref().to_string(),
                     ResolveResult::Unbound => String::new(),
                     ResolveResult::Unknown(p) => {
-                        return Err(bad(format!("unknown prefix {}", String::from_utf8_lossy(&p))));
+                        return Err(bad(format!("unknown prefix {p}")));
                     }
                 };
-                let local = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let local = e.local_name().as_ref().to_string();
                 let mut attrs = Vec::new();
                 for a in e.attributes() {
                     let a = a.map_err(bad)?;
-                    if a.key.as_ref().starts_with(b"xmlns") {
+                    if a.key.as_ref().starts_with("xmlns") {
                         continue;
                     }
-                    let k = String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned();
-                    let v = a.unescape_value().map_err(bad)?.into_owned();
+                    let k = a.key.local_name().as_ref().to_string();
+                    let v = a.normalized_value(XmlVersion::Implicit1_0).map_err(bad)?.into_owned();
                     attrs.push((k, v));
                 }
                 let el = Element { name: QName { ns, local }, attrs, children: Vec::new(), text: String::new() };
@@ -137,20 +137,20 @@ pub fn parse(input: &[u8]) -> Result<Element, XmlError> {
             }
             Event::Text(t) => {
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(&t.decode().map_err(bad)?);
+                    top.text.push_str(&t);
                 }
             }
             Event::CData(t) => {
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(&t.decode().map_err(bad)?);
+                    top.text.push_str(&t);
                 }
             }
             Event::GeneralRef(r) => {
                 let resolved = match r.resolve_char_ref().map_err(bad)? {
                     Some(c) => c.to_string(),
                     None => {
-                        let name = r.decode().map_err(bad)?;
-                        resolve_xml_entity(&name).ok_or_else(|| bad(format!("unknown entity &{name};")))?.to_string()
+                        let name: &str = &r;
+                        resolve_xml_entity(name).ok_or_else(|| bad(format!("unknown entity &{name};")))?.to_string()
                     }
                 };
                 if let Some(top) = stack.last_mut() {
@@ -254,6 +254,16 @@ mod tests {
         let deep = "<a>".repeat(100) + &"</a>".repeat(100);
         assert_eq!(parse(deep.as_bytes()), Err(XmlError::TooDeep));
         assert!(parse(b"<a>&ext;</a>").is_err(), "no custom entities");
+        assert!(parse(b"<a>\xff</a>").is_err(), "not UTF-8");
+        assert!(parse(b"<a b='1' b='2'/>").is_err(), "an attribute twice");
+        let bom = parse("\u{feff}<a>\u{e9}</a>".as_bytes()).unwrap();
+        assert_eq!(bom.text, "\u{e9}");
+        // One tag with a great many attributes is no way to keep the server
+        // busy (RUSTSEC-2026-0194), nor are namespaces (0195).
+        let many: String = (0..60_000).map(|i| format!(" a{i}=''")).collect();
+        let t = std::time::Instant::now();
+        let _ = parse(format!("<a{many}/>").as_bytes());
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
         let doctype = br#"<!DOCTYPE a [<!ENTITY e "boom">]><a>&e;</a>"#;
         assert!(parse(doctype).is_err(), "DTD entities are never expanded");
     }

@@ -16,6 +16,7 @@
 //! the form doesn't show (websites, messenger handles, anniversaries,
 //! labeled extras) comes over from the other cards line by line.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::NaiveDateTime;
@@ -106,9 +107,9 @@ fn find(parent: &mut [usize], i: usize) -> usize {
 /// The likely duplicates among one address book's cards. `apart(i, j)`
 /// (with `i < j`) says someone marked that pair as different people.
 /// Groups with more reasons come first, then in card order.
-pub fn groups(cards: &[CardView], apart: impl Fn(usize, usize) -> bool) -> Vec<Group> {
+pub fn groups<V: Borrow<CardView>>(cards: &[V], apart: impl Fn(usize, usize) -> bool) -> Vec<Group> {
     let mut buckets: BTreeMap<(Reason, String), Vec<usize>> = BTreeMap::new();
-    for (i, v) in cards.iter().enumerate() {
+    for (i, v) in cards.iter().map(Borrow::borrow).enumerate() {
         let mut keys: BTreeSet<(Reason, String)> = BTreeSet::new();
         keys.extend(v.phones.iter().filter_map(|p| phone_key(&p.value)).map(|k| (Reason::Phone, k)));
         keys.extend(v.emails.iter().filter_map(|e| email_key(&e.value)).map(|k| (Reason::Email, k)));
@@ -367,8 +368,9 @@ pub fn change(cards: &[CardView], p: &Proposal, picks: &Picks) -> CardChange {
     }
 }
 
-/// Lines the merge form covers (or that belong to the kept card alone);
-/// they never come over from the other cards.
+/// Lines the merge form covers (or that belong to the kept card alone).
+/// What the form showed was chosen there and never comes over by itself;
+/// what it could not show does (see [`form_showed`]).
 const COVERED: &[&str] = &[
     "VERSION",
     "PRODID",
@@ -404,6 +406,34 @@ fn has_line(c: &Component, line: &Line) -> bool {
     c.properties().any(|l| same_value(l, line))
 }
 
+/// Whether the form could show this [`COVERED`] line of `c`. It shows the
+/// first note, organization, job title, birthday and photo of a card, and
+/// the last two only when they can be read.
+fn form_showed(c: &Component, line: &Line) -> bool {
+    let name = line.name();
+    let first = || c.property(&name).is_some_and(|l| std::ptr::eq(l, line));
+    match name.as_str() {
+        "NOTE" | "ORG" | "TITLE" => first(),
+        "BDAY" => first() && card::birthday_of(line.value()).is_some(),
+        "PHOTO" => first() && card::photo_of(line).is_some(),
+        _ => true,
+    }
+}
+
+/// Whether a line of another card (`from`) goes into the merged card `c`
+/// as it is: nothing a card says is lost without the person choosing so.
+fn comes_over(c: &Component, from: &Component, line: &Line) -> bool {
+    let name = line.name();
+    if has_line(c, line) {
+        return false;
+    }
+    if !COVERED.contains(&name.as_str()) {
+        return !SINGLE.contains(&name.as_str()) || c.property(&name).is_none();
+    }
+    // A second birthday would contradict the chosen one.
+    !form_showed(from, line) && (name != "BDAY" || c.property("BDAY").is_none())
+}
+
 /// The text of a grouped line under another group name.
 fn regroup(line: &Line, group: &str) -> Line {
     let text = line.text();
@@ -436,27 +466,20 @@ pub fn merge(keep: &str, others: &[&str], change: &CardChange, now: NaiveDateTim
                             None => grouped.push((g, vec![line])),
                         }
                     }
-                    None => {
-                        let name = line.name();
-                        if COVERED.contains(&name.as_str())
-                            || (SINGLE.contains(&name.as_str()) && c.property(&name).is_some())
-                            || has_line(c, line)
-                        {
-                            continue;
-                        }
-                        let at = card::insert_at(c, &name);
+                    None if comes_over(c, oc, line) => {
+                        let at = card::insert_at(c, &line.name());
                         c.items.insert(at, Item::Property(Line::new(line.text())));
                         added = true;
                     }
+                    None => {}
                 }
             }
             for (_, lines) in grouped {
-                let main: Vec<&&Line> = lines.iter().filter(|l| l.name() != "X-ABLABEL").collect();
-                // A labeled phone, email or address came through the form.
-                if main.is_empty()
-                    || main.iter().any(|l| COVERED.contains(&l.name().as_str()))
-                    || main.iter().all(|l| has_line(c, l))
-                {
+                // Without what came through the form (a labeled phone, email
+                // or address); the label stays with whatever is left.
+                let lines: Vec<&Line> =
+                    lines.into_iter().filter(|l| l.is("X-ABLABEL") || comes_over(c, oc, l)).collect();
+                if lines.iter().all(|l| l.is("X-ABLABEL")) {
                     continue;
                 }
                 let g = format!("item{next}");
@@ -604,6 +627,47 @@ CATEGORIES:Family\r\nEND:VCARD\r\n";
         assert_eq!((v.name.as_str(), v.given.as_str()), ("A. de Vries", "A."));
         assert_eq!(v.phones.iter().map(|t| t.value.as_str()).collect::<Vec<_>>(), vec!["+31 20 123 4567"]);
         assert!(v.note.is_empty());
+    }
+
+    /// Lines the form cannot show are kept, whichever card they are on.
+    #[test]
+    fn nothing_the_form_cannot_show_is_lost() {
+        let keep = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:keep\r\nFN:Anna\r\nNOTE:First\r\nEND:VCARD\r\n";
+        let other = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:other\r\nFN:Anna\r\nNOTE:Second\r\nNOTE:Third\r\n\
+ORG:School\r\nORG:Choir\r\nTITLE:Teacher\r\nTITLE:Singer\r\nBDAY;VALUE=text:circa 1800\r\n\
+item1.TEL:+31 20 123 4567\r\nitem1.URL:https://anna.example\r\nitem1.X-ABLabel:Office\r\n\
+item2.ANNIVERSARY:20100605\r\nEND:VCARD\r\n";
+        let cards = vec![card::read(keep).unwrap(), card::read(other).unwrap()];
+        let p = proposal(&cards, 0);
+        let picks = Picks::all(&p);
+        let out = merge(keep, &[other], &change(&cards, &p, &picks), now()).unwrap();
+        for want in [
+            "Second",
+            "NOTE:Third",
+            "ORG:School",
+            "ORG:Choir",
+            "TITLE:Teacher",
+            "TITLE:Singer",
+            "BDAY;VALUE=text:circa 1800",
+            "URL:https://anna.example",
+            "ANNIVERSARY:20100605",
+        ] {
+            assert_eq!(out.matches(want).count(), 1, "{want} in {out}");
+        }
+        assert_eq!(out.matches("+31 20 123 4567").count(), 1, "the phone came through the form: {out}");
+        let url = out.lines().find(|l| l.contains(".URL:")).unwrap();
+        assert!(out.contains(&format!("{}.X-ABLabel:Office", url.split('.').next().unwrap())), "{out}");
+        // Merging the same card again adds nothing.
+        let again = vec![card::read(&out).unwrap(), card::read(other).unwrap()];
+        let p = proposal(&again, 0);
+        let twice = merge(&out, &[other], &change(&again, &p, &Picks::all(&p)), now()).unwrap();
+        assert_eq!(twice.lines().count(), out.lines().count(), "{twice}");
+        // A birthday the person chose is not joined by an unreadable one.
+        let dated = keep.replace("NOTE:First", "BDAY:1985-03-04");
+        let cards = vec![card::read(&dated).unwrap(), card::read(other).unwrap()];
+        let p = proposal(&cards, 0);
+        let out = merge(&dated, &[other], &change(&cards, &p, &Picks::all(&p)), now()).unwrap();
+        assert_eq!(out.matches("BDAY").count(), 1, "{out}");
     }
 
     #[test]

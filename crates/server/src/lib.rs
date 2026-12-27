@@ -19,10 +19,11 @@ pub mod webpush;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use sqlx::PgPool;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
@@ -78,7 +79,24 @@ pub fn router(state: AppState) -> Router {
     if state.dav {
         app = app.merge(dav::routes());
     }
-    app.layer(CompressionLayer::new()).layer(TraceLayer::new_for_http()).with_state(state)
+    app.layer(CatchPanicLayer::new())
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
+        .with_state(state)
+}
+
+/// Run one piece of background work in a task of its own, so a panic ends
+/// that piece and not the loop around it. `None`: it panicked.
+pub(crate) async fn guarded<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Option<T> {
+    tokio::spawn(work).await.ok()
+}
+
+/// What a request is called in the log: its route, never its address. Feed
+/// links and phone sign-in codes are in the address, and the default span
+/// would write them out at `RUST_LOG=debug`.
+fn request_span(req: &Request) -> tracing::Span {
+    let route = req.extensions().get::<MatchedPath>().map_or("", MatchedPath::as_str);
+    tracing::debug_span!("request", method = %req.method(), route)
 }
 
 /// `ok` when the database answers; `503` otherwise, so the container
@@ -91,5 +109,14 @@ async fn healthz(State(st): State<AppState>) -> Result<&'static str, StatusCode>
             tracing::warn!(error = %e, "healthz: database unreachable");
             Err(StatusCode::SERVICE_UNAVAILABLE)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn a_panic_ends_only_its_own_work() {
+        assert_eq!(super::guarded(async { 1 }).await, Some(1));
+        assert_eq!(super::guarded(async { panic!("expected in this test") }).await, None::<()>);
     }
 }

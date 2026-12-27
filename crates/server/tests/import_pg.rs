@@ -226,7 +226,7 @@ async fn exports_give_back_what_went_in() {
     collections::set_grant(p, ben, theirs.id, anna, Some(Access::Read)).await.unwrap();
     let zip = calzone_server::export::everything(p, anna).await.unwrap();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-    let mut names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+    let mut names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().into_owned()).collect();
     names.sort();
     assert_eq!(names, ["contacts.vcf", "family.ics", "shared/ben/work.ics"]);
     let mut vcf = String::new();

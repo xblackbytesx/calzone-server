@@ -47,7 +47,7 @@ async fn writable(st: &AppState, user: &WebUser) -> Result<Vec<Cal>, WebError> {
             if pr.hidden {
                 return None;
             }
-            let base = if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() };
+            let base = c.label().to_string();
             Some((
                 pr.sort_order.unwrap_or(i32::MAX),
                 c.owner_id != user.id(),
@@ -88,7 +88,7 @@ async fn list_rows(st: &AppState, user: &WebUser) -> Result<Vec<ListRow>, WebErr
         .into_iter()
         .map(|c| {
             let pr = p.get(&c.id).cloned().unwrap_or_default();
-            let base = if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() };
+            let base = c.label().to_string();
             let owner = labels.get(&c.owner_id).cloned().unwrap_or_else(|| c.owner_name.clone());
             let prefs_json = serde_json::json!({
                 "color": pr.color, "display_name": pr.display_name, "hidden": pr.hidden,
@@ -406,15 +406,6 @@ struct SubView {
     can_admin: bool,
 }
 
-fn level_words(t: &'static i18n::T, a: crate::domain::Access) -> &'static str {
-    use crate::domain::Access;
-    match a {
-        Access::Read => t.can_view,
-        Access::Write => t.can_edit,
-        Access::Admin | Access::Owner => t.can_share,
-    }
-}
-
 /// `GET /calendar/settings/{id}`: the person's own settings for one
 /// calendar, and its sharing when they may share it.
 pub async fn settings_sheet(
@@ -447,7 +438,7 @@ pub async fn settings_sheet(
             .map(|x| GrantView {
                 id: x.principal_id,
                 label: everyone.iter().find(|a| a.id == x.principal_id).map(label).unwrap_or_else(|| x.name.clone()),
-                level: level_words(t, x.level),
+                level: super::collections::level_words(t, x.level),
             })
             .collect();
         let cands = everyone
@@ -498,12 +489,12 @@ pub async fn settings_sheet(
     html(SettingsSheet {
         t,
         id,
-        base_name: if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() },
+        base_name: c.label().to_string(),
         my_name: pr.display_name.clone().unwrap_or_default(),
         color: crate::web::color_input(pr.color.as_deref().or(c.color.as_deref())),
         alarm_value: pr.default_alarm.map(|m| m.to_string()).unwrap_or_else(|| "none".into()),
         alarms: alarm_options(t),
-        level: level_words(t, c.access),
+        level: super::collections::level_words(t, c.access),
         own: c.owner_id == user.id(),
         owner,
         can_admin,

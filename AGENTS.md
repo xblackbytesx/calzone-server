@@ -378,7 +378,9 @@ Settled 2026-11-05/06 (do not reopen):
     the declared push hosts, the import source during an import, and the
     feeds people subscribed to (decision 24).
 21. **Out of scope until phase 5:** scheduling and invitations (iTIP/iMIP,
-    RFC 6638), free/busy, email of any kind.
+    RFC 6638), free/busy, email of any kind. Phase 5 brings invitations
+    and household free/busy, still with no email by the server
+    (decision 58).
 
 Settled 2026-11-06:
 
@@ -1578,12 +1580,61 @@ Settled 2026-11-06:
     - **Not done:** reminders other than the four; the age in other apps'
       titles (they show the name).
     Prepared as 0.11.0 (migration 0014).
+58. **Phase 5 pulled ahead of phase 3; invitations without mail
+    (2026-11-20, the owner's choice).** A person leaving Google Calendar
+    still gets invitations at a mail address, so phase 5 comes next.
+    Plan: `docs/plan-phase-5.md`.
+    - **CalZone sends and reads no mail.** An invitation comes in as a
+      file the person opens in CalZone (the app's intent filters, an
+      upload on the web). Replies and invitations go out through the
+      person's own mail app, from their own address: the app hands the
+      file to `ACTION_SEND`, the web gives a download and a `mailto:`.
+      No mailbox password, no SMTP relay, no inbound port 25, no new
+      host (decision 20 stands). Rejected: the server reading the
+      mailbox over IMAP (holds a credential to all of a person's mail),
+      its own inbound address (port 25, DKIM and spam checks, a mail
+      rule per person), an SMTP relay (a credential and a new host).
+    - **Inside the household no mail at all:** the server delivers to
+      and from CalZone people's declared addresses on write.
+    - **Addresses are declared** under Account, unique on the server; an
+      invitation never guesses who someone is.
+    - **Free/busy is household only**, opt-in per person; outsiders get
+      busy-only feed links (decision 24).
+
+60. **Full review, released as 0.11.1 (2026-12-27).** What it
+    settled:
+    - **A password guess is counted before it is checked** and given back
+      when it was right, so guesses sent at once cannot pass the budget
+      together. Confirming a password in Account has its own budget. DAV
+      still counts afterwards: its passwords are random, not chosen. An
+      IPv6 network (/64) is one address. At most four Argon2 checks run
+      at once.
+    - **Signed-in pages are `no-store`,** and a panic is a 500 on that
+      request; a feed refresh, birthdays rebuild or import that panics
+      fails alone.
+    - **Text Postgres cannot hold** (NUL, a UID over 2000 bytes) and
+      components nested over 32 deep are refused as invalid, so a phone
+      sets that edit aside and sends the rest.
+    - **A contact merge keeps what its form did not show:** a second note
+      or organization, a birthday or photo we cannot read, a labeled
+      link. One `REV` and `PRODID` after a merge.
+    - **The Baikal import sends the password to the typed host only,**
+      never from https to http.
+    - **Libraries:** `quick-xml` 0.43, `zip` 9, `serde_json` and `url` for
+      published advisories (RUSTSEC). Open on purpose, none reachable from
+      outside: SQLite's `-wal` advisory (0459, needs a hostile file on the
+      phone) waits for sqlx 0.9 with rusqlite (decision 44); `p256` 0.13's
+      timing notes (0387); `chrono` and `chrono-tz` are unmaintained
+      (0543, 0555) and calcard and sqlx are built on them. `rsa` (2023-0071)
+      is in the lock file only, never compiled.
 
 ## Roadmap
 
 Order (settled 2026-11-07): 1, 2, 4a (with moving in off Baikal onto
 CalZone with DAVx5 and Fossify alongside it), 4b, 3, 5. The household test
 of decision 12 moved from phase 2 to 4b: it is done on the app.
+Revised 2026-11-20 (decision 58): 5 before 3, with 4b's household test
+running alongside 5, so the order is now 1, 2, 4a, 4b, 5, 3.
 The server only matters if the household lives in it, so the app comes
 before Hermes; and 4a's new sync is proven under Fossify before CalZone's
 own screens are built on it. Phase numbers stay as they are.
@@ -1595,7 +1646,7 @@ own screens are built on it. Phase numbers stay as they are.
 | 3 | MCP door, assistant accounts, MCP access per collection | external caldav-mcp | Hermes reads and writes within what it was given only |
 | 4a | merge in the core, sync API, push, `crates/client` + `crates/ffi`, Android store + system bridge | DAVx5 | Fossify and the phone's contacts run on CalZone's bridge with DAVx5 uninstalled, for a few weeks |
 | 4b | Android calendar UI, the app's own reminders, widgets | Fossify | the household test (decision 12) on the app, then daily use for a few weeks |
-| 5 | invitations, free/busy (the birthdays calendar was built early: decision 57) | | |
+| 5 | invitations through the person's own mail app, household delivery and free/busy (the birthdays calendar was built early: decision 57) | Google Calendar | the household answers and sends real invitations from CalZone for a few weeks |
 
 ## Invariants
 

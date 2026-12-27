@@ -3,9 +3,9 @@
 //! store keeps only as SHA-256.
 
 use axum::extract::FromRequestParts;
-use axum::http::StatusCode;
 use axum::http::header::COOKIE;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 
 use super::WebError;
@@ -37,9 +37,9 @@ pub fn pending_cookie(token: &str, secure: bool) -> String {
     cookie(token, accounts::PENDING_MINUTES * 60, secure)
 }
 
-fn token(parts: &Parts) -> Option<String> {
-    parts
-        .headers
+/// The session cookie's value, when it looks like one of ours.
+pub(super) fn token(headers: &HeaderMap) -> Option<String> {
+    headers
         .get_all(COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
@@ -93,7 +93,7 @@ impl IntoResponse for ToLogin {
 
 /// A verified session (passphrase, and the code when two-factor is on).
 async fn verified(parts: &Parts, st: &AppState) -> Result<WebUser, ToLogin> {
-    let token = token(parts).ok_or_else(|| ToLogin::login(parts))?;
+    let token = token(&parts.headers).ok_or_else(|| ToLogin::login(parts))?;
     match accounts::session_user(&st.pool, &token).await {
         Ok(Some(account)) => {
             let lang = super::i18n::lang(account.language.as_deref(), &parts.headers);
@@ -164,7 +164,7 @@ impl FromRequestParts<AppState> for PendingUser {
     type Rejection = ToLogin;
 
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
-        let token = token(parts).ok_or_else(|| ToLogin::login(parts))?;
+        let token = token(&parts.headers).ok_or_else(|| ToLogin::login(parts))?;
         match accounts::pending_user(&st.pool, &token).await {
             Ok(Some(account)) => {
                 let lang = super::i18n::lang(account.language.as_deref(), &parts.headers);
@@ -191,7 +191,7 @@ impl FromRequestParts<AppState> for SessionToken {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Self::Rejection> {
-        Ok(SessionToken(token(parts)))
+        Ok(SessionToken(token(&parts.headers)))
     }
 }
 

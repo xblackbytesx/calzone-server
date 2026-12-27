@@ -59,8 +59,57 @@ pub struct LoginForm {
     remember: Option<String>,
 }
 
+/// The account's budget. No name is longer than 64, so a longer one only
+/// needs a key, not all its text.
 fn account_key(name: &str) -> String {
-    format!("web-user:{}", name.trim().to_ascii_lowercase())
+    format!("web-user:{}", name.trim().to_ascii_lowercase().chars().take(65).collect::<String>())
+}
+
+/// Check a passphrase or a code against the address's and one account's
+/// budget. Each attempt counts before `check` runs (so guesses sent at the
+/// same moment cannot all slip in, and a blocked guesser costs no CPU) and
+/// goes back when it was right or the check itself failed. `Ok(None)`: no
+/// attempts left, `check` never ran. Refusals go to the audit log.
+pub(super) async fn attempt<T>(
+    st: &AppState,
+    addr: &ClientAddr,
+    account: &str,
+    service: Service,
+    check: impl Future<Output = crate::domain::Result<Option<T>>>,
+) -> Result<Option<Option<T>>, WebError> {
+    let address = addr.key("web");
+    if !st.throttle.take(&[(&address, PER_ADDRESS), (account, PER_ACCOUNT)], Instant::now()) {
+        audit::auth_failure(service, Reason::Throttled, addr.0);
+        return Ok(None);
+    }
+    let found = check.await;
+    match &found {
+        Ok(Some(_)) => {
+            st.throttle.give_back(&address);
+            st.throttle.clear(account);
+        }
+        Ok(None) => audit::auth_failure(service, Reason::Wrong, addr.0),
+        Err(_) => {
+            st.throttle.give_back(&address);
+            st.throttle.give_back(account);
+        }
+    }
+    Ok(Some(found?))
+}
+
+/// Someone signed in proves again who they are before a security setting
+/// changes. The same budgets as a login: a stolen session must not get to
+/// guess the passphrase or a code without end.
+pub(super) async fn confirm_identity<T>(
+    st: &AppState,
+    user: &WebUser,
+    addr: &ClientAddr,
+    service: Service,
+    check: impl Future<Output = crate::domain::Result<Option<T>>>,
+) -> Result<Option<T>, WebError> {
+    attempt(st, addr, &format!("web-confirm:{}", user.id()), service, check)
+        .await?
+        .ok_or_else(|| WebError::new(StatusCode::TOO_MANY_REQUESTS, i18n::t(user.lang).too_many_logins))
 }
 
 pub async fn login(State(st): State<AppState>, addr: ClientAddr, headers: HeaderMap, Form(f): Form<LoginForm>) -> Page {
@@ -70,16 +119,12 @@ pub async fn login(State(st): State<AppState>, addr: ClientAddr, headers: Header
         *r.status_mut() = status;
         Ok(r)
     };
-    let now = Instant::now();
-    let (addr_key, acct_key) = (addr.key("web"), account_key(&f.name));
-    // Checked before Argon2 runs, so a blocked guesser costs no CPU.
-    if st.throttle.blocked(&addr_key, PER_ADDRESS, now) || st.throttle.blocked(&acct_key, PER_ACCOUNT, now) {
-        audit::auth_failure(Service::Web, Reason::Throttled, addr.0);
+    let check = accounts::check_login(&st.pool, &f.name, &f.passphrase);
+    let Some(found) = attempt(&st, &addr, &account_key(&f.name), Service::Web, check).await? else {
         return again(t.too_many_logins, StatusCode::TOO_MANY_REQUESTS);
-    }
-    match accounts::check_login(&st.pool, &f.name, &f.passphrase).await? {
+    };
+    match found {
         Some(user) => {
-            st.throttle.clear(&acct_key);
             // With two-factor on, the passphrase only opens the code page.
             let persistent = f.remember.is_some();
             if accounts::get(&st.pool, user).await?.has_totp {
@@ -97,14 +142,9 @@ pub async fn login(State(st): State<AppState>, addr: ClientAddr, headers: Header
             )
                 .into_response())
         }
-        None => {
-            st.throttle.fail(&addr_key, now);
-            st.throttle.fail(&acct_key, now);
-            audit::auth_failure(Service::Web, Reason::Wrong, addr.0);
-            // The same answer for an unknown name, a disabled account, no
-            // passphrase yet and a wrong passphrase.
-            again(t.wrong_login, StatusCode::UNAUTHORIZED)
-        }
+        // The same answer for an unknown name, a disabled account, no
+        // passphrase yet and a wrong passphrase.
+        None => again(t.wrong_login, StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -224,16 +264,23 @@ pub struct PassphraseForm {
 
 /// Changing the passphrase ends every session, this one included, and
 /// starts a fresh one here, so other browsers are signed out.
-pub async fn change_passphrase(State(st): State<AppState>, user: WebUser, Form(f): Form<PassphraseForm>) -> Page {
+pub async fn change_passphrase(
+    State(st): State<AppState>,
+    user: WebUser,
+    addr: ClientAddr,
+    Form(f): Form<PassphraseForm>,
+) -> Page {
     if f.new != f.repeat {
         return Err(WebError::bad(i18n::a(user.lang).err_passphrases_differ));
     }
-    if !accounts::passphrase_matches(&st.pool, user.id(), &f.current).await? {
+    let current = async { Ok(accounts::passphrase_matches(&st.pool, user.id(), &f.current).await?.then_some(())) };
+    if confirm_identity(&st, &user, &addr, Service::Web, current).await?.is_none() {
         return Err(WebError::new(StatusCode::FORBIDDEN, i18n::a(user.lang).err_current_wrong));
     }
-    accounts::set_passphrase(&st.pool, user.id(), &f.new).await?;
-    // The new session keeps this one's "keep me signed in" choice.
+    // The new session keeps this one's "keep me signed in" choice; read
+    // first, because the change ends this session too.
     let persistent = accounts::session_persistent(&st.pool, &user.token).await?;
+    accounts::set_passphrase(&st.pool, user.id(), &f.new).await?;
     let token = accounts::create_session(&st.pool, user.id(), persistent).await?;
     let mut r = settings_page(&st, &user, Some(i18n::a(user.lang).passphrase_changed)).await?;
     if let Ok(v) = session::session_cookie(&token, st.cookie_secure, persistent).parse() {

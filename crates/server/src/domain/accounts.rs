@@ -9,6 +9,7 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::{DomainError, Result};
@@ -35,13 +36,29 @@ fn verify_blocking(passphrase: &str, stored: &str) -> bool {
     PasswordHash::new(stored).is_ok_and(|h| Argon2::default().verify_password(passphrase.as_bytes(), &h).is_ok())
 }
 
-/// Argon2 off the async workers.
+/// How many Argon2 runs may go at once (19 MiB and a full core each): a
+/// burst of logins waits its turn instead of taking the whole server.
+const HASHES_AT_ONCE: usize = 4;
+static HASHING: Semaphore = Semaphore::const_new(HASHES_AT_ONCE);
+
+/// Argon2 off the async workers. The permit goes along, so a client that
+/// hangs up does not free the place while its hash still runs.
+async fn argon2<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let permit = HASHING.acquire().await.expect("the semaphore is never closed");
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .expect("hashing task")
+}
+
 async fn hash(passphrase: String) -> String {
-    tokio::task::spawn_blocking(move || hash_blocking(&passphrase)).await.expect("hashing task")
+    argon2(move || hash_blocking(&passphrase)).await
 }
 
 async fn verify(passphrase: String, stored: String) -> bool {
-    tokio::task::spawn_blocking(move || verify_blocking(&passphrase, &stored)).await.unwrap_or(false)
+    argon2(move || verify_blocking(&passphrase, &stored)).await
 }
 
 /// A user as the people page shows it.
@@ -116,22 +133,24 @@ pub async fn passphrase_matches(pool: &PgPool, user: Uuid, passphrase: &str) -> 
     })
 }
 
-/// Set a user's passphrase and end all their sessions.
+/// Set a user's passphrase and end all their sessions, together.
 pub async fn set_passphrase(pool: &PgPool, user: Uuid, passphrase: &str) -> Result<()> {
     let n = passphrase.chars().count();
     if n < MIN_PASSPHRASE || passphrase.len() > MAX_PASSPHRASE {
         return Err(DomainError::Invalid(format!("a passphrase needs at least {MIN_PASSPHRASE} characters")));
     }
     let h = hash(passphrase.to_string()).await;
+    let mut tx = pool.begin().await?;
     let res = sqlx::query("UPDATE principals SET passphrase_hash = $2 WHERE id = $1 AND kind = 'user'")
         .bind(user)
         .bind(h)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     if res.rows_affected() == 0 {
         return Err(DomainError::NotFound);
     }
-    sqlx::query("DELETE FROM web_sessions WHERE principal_id = $1").bind(user).execute(pool).await?;
+    sqlx::query("DELETE FROM web_sessions WHERE principal_id = $1").bind(user).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -201,8 +220,8 @@ async fn insert_session(pool: &PgPool, user: Uuid, verified: bool, persistent: b
     .bind(Utc::now() + life)
     .bind(verified)
     .bind(persistent)
-        .execute(pool)
-        .await?;
+    .execute(pool)
+    .await?;
     // Opportunistic cleanup keeps the table small without a scheduler.
     sqlx::query("DELETE FROM web_sessions WHERE expires_at < now()").execute(pool).await?;
     Ok(token)

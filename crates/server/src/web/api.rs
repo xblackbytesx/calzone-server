@@ -355,7 +355,7 @@ pub async fn calendars(State(st): State<AppState>, ApiUser(u): ApiUser) -> ApiRe
         .into_iter()
         .map(|c| {
             let p = prefs.get(&c.id).cloned().unwrap_or_default();
-            let own_name = if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() };
+            let own_name = c.label().to_string();
             CalendarView {
                 id: c.id,
                 name: p.display_name.unwrap_or(own_name),

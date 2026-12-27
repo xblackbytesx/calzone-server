@@ -1067,3 +1067,44 @@ fn private_corpus_birthdays() {
         entries.len()
     );
 }
+
+/// Values no calendar program writes, but a feed or an upload can hold:
+/// refused or read somehow, never a panic.
+#[test]
+fn hostile_values_do_not_panic() {
+    use chrono::NaiveDate;
+    let at = |y| NaiveDate::from_ymd_opt(y, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+    for extra in [
+        "DURATION:P9223372036854775807W",
+        "DURATION:P99999999999D",
+        "DURATION:-P99999999999999999999D",
+        "RRULE:FREQ=YEARLY;INTERVAL=65535",
+        "RRULE:FREQ=DAILY;INTERVAL=0",
+        "RRULE:FREQ=SECONDLY;COUNT=5",
+        "RRULE:FREQ=WEEKLY;BYDAY=1\u{20ac}",
+        "RRULE:FREQ=MONTHLY;BYDAY=99999MO",
+        "RRULE:FREQ=YEARLY;BYMONTH=13;BYMONTHDAY=99",
+        "RRULE:FREQ=DAILY;UNTIL=99999999T999999Z",
+        "RDATE:00000000T000000Z",
+        "EXDATE:\u{20ac}",
+        "RECURRENCE-ID:99991231T235959Z",
+    ] {
+        for start in [
+            "DTSTART:20260310T090000Z",
+            "DTSTART;TZID=X:20260310T090000",
+            "DTSTART:99991231T235959Z",
+            "DTSTART;VALUE=DATE:00010101",
+        ] {
+            let text = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u\r\n{start}\r\n{extra}\r\nBEGIN:VALARM\r\n\
+                 TRIGGER:-P99999999999W\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            let doc = calzone_core::lines::Document::parse(&text).unwrap();
+            let _ = calzone_core::object::inspect_calendar(&doc, &text);
+            let _ = calzone_core::view::occurrences(&text, at(2026), at(2027), chrono_tz::Europe::Amsterdam);
+            let _ = calzone_core::view::detail(&text, None, chrono_tz::Europe::Amsterdam);
+            let _ = calzone_core::view::reminders_of(&text);
+            let _ = calzone_core::android::rows(&text, chrono_tz::Europe::Amsterdam);
+        }
+    }
+}

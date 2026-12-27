@@ -44,10 +44,6 @@ pub struct Book {
     pub contacts: Vec<ContactRow>,
 }
 
-fn book_name(c: &Collection) -> String {
-    if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() }
-}
-
 fn digits(s: &str) -> String {
     s.chars().filter(char::is_ascii_digit).collect()
 }
@@ -196,7 +192,7 @@ pub async fn list(pool: &PgPool, actor: Actor, f: &Filter) -> Result<Vec<Book>> 
         contacts.sort_by_key(|r| sort_key(&r.display));
         out.push(Book {
             id: c.id,
-            name: book_name(&c),
+            name: c.label().to_string(),
             owner: c.owner_name.clone(),
             own: c.owner_id == actor,
             writable: c.access.can_write(),
@@ -213,7 +209,7 @@ pub async fn books(pool: &PgPool, actor: Actor) -> Result<Vec<(Uuid, String)>> {
     let mut v: Vec<_> = collections::visible(pool, actor, CollectionKind::AddressBook)
         .await?
         .into_iter()
-        .map(|c| (c.owner_id != actor, book_name(&c), c.id))
+        .map(|c| (c.owner_id != actor, c.label().to_string(), c.id))
         .collect();
     v.sort_by(|a, b| (a.0, sort_key(&a.1)).cmp(&(b.0, sort_key(&b.1))));
     Ok(v.into_iter().map(|(_, n, id)| (id, n)).collect())
@@ -235,7 +231,7 @@ fn pair(a: &str, b: &str) -> (String, String) {
 
 async fn find_groups(pool: &PgPool, collection: Uuid, all: &[Card]) -> Result<Vec<dedupe::Group>> {
     let apart = apart(pool, collection).await?;
-    let views: Vec<CardView> = all.iter().map(|k| k.view.clone()).collect();
+    let views: Vec<&CardView> = all.iter().map(|k| &k.view).collect();
     Ok(dedupe::groups(&views, |i, j| apart.contains(&pair(&all[i].name, &all[j].name))))
 }
 
@@ -279,7 +275,7 @@ pub async fn duplicates(pool: &PgPool, actor: Actor) -> Result<Vec<DupBook>> {
         groups.sort_by_key(|g| (g.reasons == [Reason::Name], sort_key(&g.cards[0].display)));
         out.push(DupBook {
             id: c.id,
-            name: book_name(&c),
+            name: c.label().to_string(),
             owner: c.owner_name.clone(),
             own: c.owner_id == actor,
             groups,
@@ -350,7 +346,8 @@ pub async fn merge_set(pool: &PgPool, actor: Actor, collection: Uuid, names: &[S
         }
     }
     merge_size(unique.len())?;
-    let mut set = MergeSet { collection, book: book_name(&c), names: Vec::new(), etags: Vec::new(), cards: Vec::new() };
+    let mut set =
+        MergeSet { collection, book: c.label().to_string(), names: Vec::new(), etags: Vec::new(), cards: Vec::new() };
     for n in unique {
         let s = objects::get(pool, actor, collection, &n).await?;
         let v = card::read(&s.body).map_err(|_| DomainError::NotFound)?;
@@ -411,27 +408,24 @@ pub const MAX_BULK: usize = 1000;
 /// The picked contacts that still exist, in books the person can change;
 /// others are left out.
 pub async fn picked(pool: &PgPool, actor: Actor, refs: &[(Uuid, String)]) -> Result<Vec<Picked>> {
-    let mut books: HashMap<Uuid, Option<String>> = HashMap::new();
-    let mut out: Vec<Picked> = Vec::new();
+    let mut by_book: HashMap<Uuid, Vec<String>> = HashMap::new();
     for (c, n) in refs.iter().take(MAX_BULK) {
-        if out.iter().any(|p| p.collection == *c && p.name == *n) {
-            continue;
+        by_book.entry(*c).or_default().push(n.clone());
+    }
+    let mut out: Vec<Picked> = Vec::new();
+    for (collection, names) in by_book {
+        let book = match writable_book(pool, actor, collection).await {
+            Ok(b) => b.label().to_string(),
+            Err(DomainError::Db(e)) => return Err(e.into()),
+            Err(_) => continue,
+        };
+        // Each name once, however often it was picked.
+        for s in objects::get_many(pool, actor, collection, &names).await? {
+            let Ok(v) = card::read(&s.body) else { continue };
+            let etag = s.meta.etag();
+            let r = row(collection, s.meta.name.clone(), &v);
+            out.push(Picked { collection, name: s.meta.name, etag, display: r.display, book: book.clone() });
         }
-        if !books.contains_key(c) {
-            let name = writable_book(pool, actor, *c).await.ok().map(|b| book_name(&b));
-            books.insert(*c, name);
-        }
-        let Some(Some(book)) = books.get(c) else { continue };
-        let Ok(s) = objects::get(pool, actor, *c, n).await else { continue };
-        let Ok(v) = card::read(&s.body) else { continue };
-        let r = row(*c, n.clone(), &v);
-        out.push(Picked {
-            collection: *c,
-            name: n.clone(),
-            etag: s.meta.etag(),
-            display: r.display,
-            book: book.clone(),
-        });
     }
     out.sort_by_key(|p| sort_key(&p.display));
     Ok(out)
@@ -475,7 +469,7 @@ pub async fn detail(pool: &PgPool, actor: Actor, collection: Uuid, name: &str) -
         name: name.to_string(),
         etag: s.meta.etag(),
         card,
-        book: book_name(&c),
+        book: c.label().to_string(),
         writable: c.access.can_write(),
     })
 }
@@ -549,7 +543,7 @@ pub async fn writable_books(pool: &PgPool, actor: Actor) -> Result<Vec<(Uuid, St
         .await?
         .into_iter()
         .filter(|c| c.access.can_write())
-        .map(|c| (c.owner_id != actor, book_name(&c), c.id))
+        .map(|c| (c.owner_id != actor, c.label().to_string(), c.id))
         .collect();
     v.sort_by(|a, b| (a.0, sort_key(&a.1)).cmp(&(b.0, sort_key(&b.1))));
     Ok(v.into_iter().map(|(_, n, id)| (id, n)).collect())

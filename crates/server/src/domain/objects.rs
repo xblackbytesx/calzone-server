@@ -139,7 +139,24 @@ impl Prepared {
     }
 }
 
+/// The longest UID stored: they are indexed, and Postgres refuses an index
+/// entry over about 2700 bytes. Real ones stay well under 300.
+const MAX_UID: usize = 2000;
+
 pub(super) fn prepare(kind: CollectionKind, components: &[String], body: &str) -> Result<Prepared> {
+    let p = read(kind, components, body)?;
+    // Refused here like any other invalid object. As a database error it
+    // would stop a whole import, and a phone would send it again forever.
+    if body.contains('\0') {
+        return Err(DomainError::Invalid("a NUL character, which cannot be stored".into()));
+    }
+    if p.uid.len() > MAX_UID {
+        return Err(DomainError::Invalid(format!("the UID is longer than {MAX_UID} bytes")));
+    }
+    Ok(p)
+}
+
+fn read(kind: CollectionKind, components: &[String], body: &str) -> Result<Prepared> {
     let mut doc = Document::parse(body).map_err(|e| DomainError::Invalid(e.to_string()))?;
     match kind {
         CollectionKind::Calendar => {

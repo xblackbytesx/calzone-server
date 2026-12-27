@@ -17,7 +17,7 @@ use super::{Nav, Page, WebError, html, i18n};
 use crate::AppState;
 use crate::domain::imports::{self, Import, Status};
 use crate::domain::{CollectionKind, accounts, collections};
-use crate::import::{MAX_UPLOAD, Run, Target, Upload, baikal};
+use crate::import::{self, MAX_UPLOAD, Run, Target, Upload, baikal};
 
 pub struct Choice {
     pub id: Uuid,
@@ -66,14 +66,15 @@ fn totals(a: &'static i18n::A, i: &Import) -> String {
 }
 
 pub async fn page(State(st): State<AppState>, user: WebUser) -> Page {
+    let a = i18n::a(user.lang);
     let mut targets = Vec::new();
     for kind in [CollectionKind::Calendar, CollectionKind::AddressBook] {
         for c in collections::visible(&st.pool, user.id(), kind).await? {
-            if !c.access.can_write() {
+            if !c.access.can_write() || c.filled() {
                 continue;
             }
-            let name = if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() };
-            let what = if kind == CollectionKind::Calendar { "calendar" } else { "address book" };
+            let name = c.label().to_string();
+            let what = if kind == CollectionKind::Calendar { a.word_calendar } else { a.word_book };
             let label = if c.owner_id == user.id() {
                 format!("{name} ({what})")
             } else {
@@ -149,7 +150,7 @@ pub async fn upload(State(st): State<AppState>, user: WebUser, mut form: Multipa
     }
     if let Target::Existing(id) = target {
         let c = collections::get(&st.pool, user.id(), id).await?;
-        if !c.access.can_write() {
+        if !c.access.can_write() || c.filled() {
             return Err(WebError::bad(a.err_cannot_add));
         }
     }
@@ -158,7 +159,7 @@ pub async fn upload(State(st): State<AppState>, user: WebUser, mut form: Multipa
     let source = format!("file {}", names.join(", ")).chars().take(300).collect::<String>();
     let run = Run::begin(&st.pool, user.id(), user.id(), &source).await?;
     let id = run.id;
-    tokio::spawn(run.files(uploads, target));
+    import::spawn(run, |run| run.files(uploads, target));
     Ok(Redirect::to(&format!("/import/{id}")).into_response())
 }
 
@@ -186,11 +187,8 @@ pub async fn baikal(State(st): State<AppState>, AdminUser(admin): AdminUser, For
     let source = format!("Baikal {url} as {}", f.user.trim());
     let run = Run::begin(&st.pool, into.id, admin.id(), &source).await?;
     let id = run.id;
-    tokio::spawn(run.baikal(baikal::Source {
-        url: url.to_string(),
-        user: f.user.trim().to_string(),
-        password: f.password,
-    }));
+    let source = baikal::Source { url: url.to_string(), user: f.user.trim().to_string(), password: f.password };
+    import::spawn(run, |run| run.baikal(source));
     Ok(Redirect::to(&format!("/import/{id}")).into_response())
 }
 

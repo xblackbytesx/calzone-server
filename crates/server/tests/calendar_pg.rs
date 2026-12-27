@@ -8,6 +8,7 @@ mod common;
 use axum::Router;
 use axum::http::StatusCode;
 use calzone_server::domain::{Access, CollectionKind, NewCollection, accounts, collections, objects, principals};
+use chrono::{Datelike, Utc};
 use common::{Db, send};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -325,7 +326,10 @@ async fn quick_add_and_settings() {
     anna.post("/api/settings", json!({ "language": null })).await;
     assert_eq!(anna.get("/api/settings").await.1["language_set"].as_bool(), Some(false));
     let (_, d) = anna.post("/api/quickadd", json!({ "text": "vakantie 24-28 dec" })).await;
-    assert_eq!((d["all_day"].as_bool(), d["end"].as_str()), (Some(true), Some("2026-12-29")));
+    // The coming 24 December: next year's once this year's is over.
+    let today = Utc::now().with_timezone(&chrono_tz::Europe::Amsterdam).date_naive();
+    let year = today.year() + i32::from((today.month(), today.day()) > (12, 24));
+    assert_eq!((d["all_day"].as_bool(), d["end"].as_str()), (Some(true), Some(format!("{year}-12-29").as_str())));
     assert_eq!(anna.post("/api/quickadd", json!({ "text": "morgen 15u" })).await.0, StatusCode::BAD_REQUEST);
 
     // Settings are validated.

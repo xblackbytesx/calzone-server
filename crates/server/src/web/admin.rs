@@ -116,10 +116,9 @@ pub async fn disable(State(st): State<AppState>, AdminUser(user): AdminUser, Pat
     Ok(Redirect::to("/admin/people").into_response())
 }
 
-pub async fn enable(State(st): State<AppState>, AdminUser(user): AdminUser, Path(id): Path<Uuid>) -> Page {
+pub async fn enable(State(st): State<AppState>, _: AdminUser, Path(id): Path<Uuid>) -> Page {
     accounts::get(&st.pool, id).await?;
     principals::set_disabled(&st.pool, id, false).await?;
-    let _ = user;
     Ok(Redirect::to("/admin/people").into_response())
 }
 

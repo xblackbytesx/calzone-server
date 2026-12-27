@@ -189,7 +189,7 @@ pub fn inspect_card(doc: &Document) -> Result<CardInfo, ObjectError> {
     Ok(CardInfo {
         uid: card.property("UID").map(|l| l.value().to_string()).filter(|u| !u.is_empty()),
         formatted_name: card.property("FN").map(|l| unescape(l.value())),
-        emails: card.properties().filter(|l| l.name() == "EMAIL").map(|l| unescape(l.value())).collect(),
+        emails: card.properties().filter(|l| l.is("EMAIL")).map(|l| unescape(l.value())).collect(),
         version: card.property("VERSION").map(|l| l.value().to_string()),
     })
 }

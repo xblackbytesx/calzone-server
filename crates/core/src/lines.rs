@@ -56,11 +56,21 @@ impl Line {
         (&self.text, "")
     }
 
-    /// The property name, uppercased, without its group (`item1.TEL` is `TEL`).
-    pub fn name(&self) -> String {
+    /// The property name as written, without its group.
+    fn bare_name(&self) -> &str {
         let head = self.split().0;
         let name = head.split(';').next().unwrap_or("");
-        name.rsplit('.').next().unwrap_or(name).to_ascii_uppercase()
+        name.rsplit('.').next().unwrap_or(name)
+    }
+
+    /// The property name, uppercased, without its group (`item1.TEL` is `TEL`).
+    pub fn name(&self) -> String {
+        self.bare_name().to_ascii_uppercase()
+    }
+
+    /// Whether this is the property `name` (case-insensitive, group ignored).
+    pub fn is(&self, name: &str) -> bool {
+        self.bare_name().eq_ignore_ascii_case(name)
     }
 
     /// The group (`item1` in `item1.TEL`), if any.
@@ -194,7 +204,7 @@ impl Component {
 
     /// The first property with this name (case-insensitive, group ignored).
     pub fn property(&self, name: &str) -> Option<&Line> {
-        self.properties().find(|l| l.name().eq_ignore_ascii_case(name))
+        self.properties().find(|l| l.is(name))
     }
 
     pub fn components(&self) -> impl Iterator<Item = &Component> {
@@ -240,9 +250,16 @@ pub enum ParseError {
     UnexpectedEnd { line: usize, found: String },
     #[error("BEGIN:{name} is never closed")]
     Unterminated { name: String },
+    #[error("line {line}: components nested too deeply")]
+    TooDeep { line: usize },
     #[error("no components")]
     Empty,
 }
+
+/// How deep components may nest. Real objects need three levels (calendar,
+/// event, alarm); reading and writing go one call deeper per level, so
+/// input without a limit could use up the stack and stop the whole process.
+const MAX_DEPTH: usize = 32;
 
 impl Document {
     pub fn parse(input: &str) -> Result<Self, ParseError> {
@@ -258,6 +275,9 @@ impl Document {
             let line = Line { text: text.clone(), original: Some(std::mem::take(&mut pending) + original) };
             let upper = line.text.to_ascii_uppercase();
             if let Some(name) = upper.strip_prefix("BEGIN:") {
+                if stack.len() == MAX_DEPTH {
+                    return Err(ParseError::TooDeep { line: line_no });
+                }
                 let name = name.trim().to_string();
                 stack.push(Component { name, begin: line, items: Vec::new(), end: Line::new("") });
             } else if let Some(name) = upper.strip_prefix("END:") {
@@ -361,6 +381,15 @@ mod tests {
         round_trip("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR"); // LF, no final newline
         round_trip("\u{feff}BEGIN:VCARD\r\nFN:A\r\n B\r\n\tC\r\nEND:VCARD\r\n\r\n\r\nBEGIN:VCARD\r\nEND:VCARD\r\n\r\n");
         round_trip("begin:vcard\r\nitem1.TEL;TYPE=\"a,b\":1\r\nend:VCARD\r\n");
+    }
+
+    #[test]
+    fn nesting_has_a_limit() {
+        let nested = |n: usize| "BEGIN:X\r\n".repeat(n) + &"END:X\r\n".repeat(n);
+        round_trip(&nested(MAX_DEPTH));
+        assert_eq!(Document::parse(&nested(MAX_DEPTH + 1)), Err(ParseError::TooDeep { line: MAX_DEPTH + 1 }));
+        // Never closed, and far deeper than any stack.
+        assert!(Document::parse(&"BEGIN:X\r\n".repeat(200_000)).is_err());
     }
 
     #[test]

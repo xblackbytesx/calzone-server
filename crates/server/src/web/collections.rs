@@ -26,16 +26,12 @@ pub struct Row {
     pub shared: String,
 }
 
-fn level_words(t: &'static i18n::T, a: Access) -> &'static str {
+pub(super) fn level_words(t: &'static i18n::T, a: Access) -> &'static str {
     match a {
         Access::Read => t.can_view,
         Access::Write => t.can_edit,
         Access::Admin | Access::Owner => t.can_share,
     }
-}
-
-fn display(c: &Collection) -> String {
-    if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() }
 }
 
 fn row(c: &Collection, t: &'static i18n::T, a: &'static i18n::A) -> Row {
@@ -44,7 +40,7 @@ fn row(c: &Collection, t: &'static i18n::T, a: &'static i18n::A) -> Row {
     } else {
         format!("{} {} · {}", a.shared_by, c.owner_name, level_words(t, c.access))
     };
-    Row { id: c.id, name: display(c), color: color_input(c.color.as_deref()), shared }
+    Row { id: c.id, name: c.label().to_string(), color: color_input(c.color.as_deref()), shared }
 }
 
 #[derive(Template)]
@@ -182,7 +178,7 @@ pub async fn show(State(st): State<AppState>, user: WebUser, headers: HeaderMap,
     });
     html(ShowPage {
         nav: Nav::new(&st, &user, "collections"),
-        name: display(&c),
+        name: c.label().to_string(),
         calendar,
         color: color_input(c.color.as_deref()),
         level: level_words(i18n::t(user.lang), c.access),
@@ -263,7 +259,7 @@ pub async fn delete(
     Form(f): Form<DeleteForm>,
 ) -> Page {
     let c = collections::get(&st.pool, user.id(), id).await?;
-    if !f.confirm.trim().eq_ignore_ascii_case(display(&c).trim()) {
+    if !f.confirm.trim().eq_ignore_ascii_case(c.label().trim()) {
         return Err(WebError::bad(i18n::a(user.lang).err_type_exactly));
     }
     collections::delete(&st.pool, user.id(), id).await?;

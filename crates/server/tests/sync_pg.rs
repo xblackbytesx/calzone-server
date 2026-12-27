@@ -311,6 +311,64 @@ async fn collections_and_changes() {
     db.drop().await;
 }
 
+/// An edit the database cannot hold is refused by itself; as a server
+/// error it would block every edit after it, on every try.
+#[tokio::test]
+async fn an_unstorable_edit_does_not_hold_up_the_rest() {
+    let Some(db) = Db::new().await else { return };
+    let app = db.app();
+    let anna = principals::create_user(&db.pool, "anna", "").await.unwrap();
+    let cal = calendar(&db, anna, "family").await;
+    let a = sign_in(&db, &app, anna, "A").await;
+    // Random, so Postgres cannot compress it below the index limit.
+    let long: String = (0..100).map(|_| Uuid::new_v4().simple().to_string()).collect();
+    let deep = event("deep", &("BEGIN:X\r\n".repeat(5000) + &"END:X\r\n".repeat(5000)));
+    let ans = a
+        .upload(
+            cal,
+            json!([
+                { "name": "nul.ics", "base": null, "body": event("nul", "SUMMARY:a\0b\r\n") },
+                { "name": "long.ics", "base": null, "body": event(&long, "") },
+                { "name": "deep.ics", "base": null, "body": deep },
+                { "name": "good.ics", "base": null, "body": event("good", "SUMMARY:Good\r\n") },
+            ]),
+        )
+        .await;
+    let refused: Vec<_> = ans["rejected"].as_array().unwrap().iter().map(|r| (&r["name"], &r["reason"])).collect();
+    assert_eq!(refused.len(), 3, "{ans}");
+    assert!(refused.iter().all(|(_, reason)| *reason == "invalid"), "{ans}");
+    assert_eq!(ans["pushed"][0]["name"], "good.ics");
+    // The same for any other text.
+    let err = accounts::set_display_name(&db.pool, anna, "a\0b").await.unwrap_err();
+    assert!(matches!(err, calzone_server::domain::DomainError::Invalid(_)), "{err:?}");
+    db.drop().await;
+}
+
+/// A batch stops at its size, and the next one goes on from there.
+#[tokio::test]
+async fn big_events_come_in_several_batches() {
+    let Some(db) = Db::new().await else { return };
+    let app = db.app();
+    let anna = principals::create_user(&db.pool, "anna", "").await.unwrap();
+    let cal = calendar(&db, anna, "family").await;
+    let a = sign_in(&db, &app, anna, "A").await;
+    let long = format!("DESCRIPTION:{}\r\n", "x".repeat(900_000));
+    for n in 0..7 {
+        let edit = json!([{ "name": format!("{n}.ics"), "base": null, "body": event(&format!("u{n}"), &long) }]);
+        assert_eq!(a.upload(cal, edit).await["pushed"].as_array().unwrap().len(), 1);
+    }
+    let first = a.get(&format!("/sync/v1/collections/{cal}/changes?limit=500")).await;
+    assert_eq!(first["changes"].as_array().unwrap().len(), 5, "the one that passes 4 MiB is the last");
+    assert_eq!(first["more"], true);
+    assert_eq!(first["state"], first["changes"][4]["revision"]);
+    let (all, state) = a.pull(cal, None, 500).await;
+    let names: Vec<_> = all.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["0.ics", "1.ics", "2.ics", "3.ics", "4.ics", "5.ics", "6.ics"]);
+    let last = a.get(&format!("/sync/v1/collections/{cal}/changes?since={state}")).await;
+    assert_eq!((last["changes"].as_array().unwrap().len(), &last["more"]), (0, &json!(false)));
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn two_phones_offline_and_a_web_edit() {
     let Some(db) = Db::new().await else { return };

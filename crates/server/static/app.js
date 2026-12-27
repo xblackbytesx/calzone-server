@@ -13,7 +13,7 @@
     if (!src || !navigator.clipboard) return;
     navigator.clipboard.writeText(src.textContent.trim()).then(function () {
       var old = btn.textContent;
-      btn.textContent = "Copied";
+      btn.textContent = document.body.dataset.copied || old;
       setTimeout(function () { btn.textContent = old; }, 1200);
     });
   });

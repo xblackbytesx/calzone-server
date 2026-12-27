@@ -4,4 +4,5 @@
 {% block lang %}{{ nav.lang }}{% endblock %}
 {% block theme %}{{ nav.theme }}{% endblock %}
 {% block scheme %}{% if nav.theme == "light" %}light{% else if nav.theme == "system" %}light dark{% else %}dark{% endif %}{% endblock %}
+{% block copied %}{{ nav.t.copied }}{% endblock %}
 {% block nav %}{% include "nav.html" %}{% endblock %}

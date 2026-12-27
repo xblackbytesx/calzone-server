@@ -15,7 +15,7 @@
 <script src="/static/event-calendar.min.js" defer></script>
 <script src="/static/calendar.js" defer></script>
 </head>
-<body hx-boost="true">
+<body hx-boost="true" data-copied="{% block copied %}{% endblock %}">
 {% block nav %}{% endblock %}
 <main id="main" tabindex="-1" class="page {% block main_class %}{% endblock %}">
 <div id="flash" aria-live="polite"></div>

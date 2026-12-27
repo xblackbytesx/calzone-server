@@ -176,9 +176,7 @@ fn collection_value(c: &Collection, ns: &str, local: &str) -> Option<Value> {
         (DAV, "resourcetype") => Some(Value::Xml(
             if calendar { "<d:collection/><c:calendar/>" } else { "<d:collection/><card:addressbook/>" }.into(),
         )),
-        (DAV, "displayname") => {
-            Some(Value::Text(if c.display_name.is_empty() { c.slug.clone() } else { c.display_name.clone() }))
-        }
+        (DAV, "displayname") => Some(Value::Text(c.label().to_string())),
         (DAV, "owner") => Some(Value::Hrefs(vec![path::principal_href(&c.owner_name)])),
         // A calendar the server fills is read-only for every client
         // (decisions 24 and 57).

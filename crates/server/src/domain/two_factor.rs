@@ -113,8 +113,14 @@ fn code_hash(code: &str) -> Vec<u8> {
 /// Start (or continue) setup: the pending secret, made on first call and
 /// kept, so reloading the setup page shows the same QR code.
 pub async fn begin_setup(pool: &PgPool, key: &SecretKey, user: Uuid) -> Result<Vec<u8>> {
+    // Locked: two loads at once must not each make a secret, or one of the
+    // two pages shows a code that never works.
+    let mut tx = pool.begin().await?;
     let pending: Option<Option<Vec<u8>>> =
-        sqlx::query_scalar("SELECT totp_pending FROM principals WHERE id = $1").bind(user).fetch_optional(pool).await?;
+        sqlx::query_scalar("SELECT totp_pending FROM principals WHERE id = $1 FOR UPDATE")
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?;
     let pending = pending.ok_or(DomainError::NotFound)?;
     if let Some(secret) = pending.and_then(|p| decrypt(key, user, &p)) {
         return Ok(secret);
@@ -123,8 +129,9 @@ pub async fn begin_setup(pool: &PgPool, key: &SecretKey, user: Uuid) -> Result<V
     sqlx::query("UPDATE principals SET totp_pending = $2 WHERE id = $1")
         .bind(user)
         .bind(encrypt(key, user, &secret))
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(secret)
 }
 

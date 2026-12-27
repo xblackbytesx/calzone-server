@@ -39,6 +39,9 @@ backups/
 Thumbs.db
 *.log
 
+# --- Spikes: throwaway, and S7's files carry real mail addresses ---
+/spikes/
+
 # --- Personal data. Never commit. ---
 # The household Baikal export used by the private-corpus tests.
 /fixtures/private/

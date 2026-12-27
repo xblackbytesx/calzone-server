@@ -248,7 +248,7 @@ fn email_value(line: &Line) -> String {
 fn label_of(c: &Component, line: &Line) -> Option<String> {
     let g = line.group()?;
     c.properties()
-        .find(|l| l.name() == "X-ABLABEL" && l.group().is_some_and(|x| x.eq_ignore_ascii_case(g)))
+        .find(|l| l.is("X-ABLABEL") && l.group().is_some_and(|x| x.eq_ignore_ascii_case(g)))
         .map(|l| unescape(l.value()).trim().to_string())
         .filter(|s| !s.is_empty())
 }
@@ -307,7 +307,7 @@ pub(crate) fn birthday_of(v: &str) -> Option<Birthday> {
     (d.len() == 8).then(|| NaiveDate::parse_from_str(&d, "%Y%m%d").ok().map(Birthday::Full)).flatten()
 }
 
-fn photo_of(line: &Line) -> Option<Photo> {
+pub(crate) fn photo_of(line: &Line) -> Option<Photo> {
     let v = line.value().trim();
     if let Some(rest) = v.strip_prefix("data:") {
         // Some writers escape the comma as in a TEXT value.
@@ -333,7 +333,7 @@ fn card_of(doc: &Document) -> Result<&Component, CardError> {
 }
 
 fn all<'a>(c: &'a Component, name: &'a str) -> impl Iterator<Item = &'a Line> {
-    c.properties().filter(move |l| l.name() == name)
+    c.properties().filter(move |l| l.is(name))
 }
 
 /// The fields people edit.
@@ -395,15 +395,11 @@ pub struct CardChange {
 
 pub(crate) fn insert_at(c: &Component, name: &str) -> usize {
     // After the last line of this name, else before the end.
-    c.items
-        .iter()
-        .rposition(|i| matches!(i, Item::Property(l) if l.name() == name))
-        .map(|p| p + 1)
-        .unwrap_or(c.items.len())
+    c.items.iter().rposition(|i| matches!(i, Item::Property(l) if l.is(name))).map(|p| p + 1).unwrap_or(c.items.len())
 }
 
 pub(crate) fn set_single(c: &mut Component, name: &str, line: Option<Line>) {
-    let at = c.items.iter().position(|i| matches!(i, Item::Property(l) if l.name() == name));
+    let at = c.items.iter().position(|i| matches!(i, Item::Property(l) if l.is(name)));
     match (at, line) {
         (Some(i), Some(l)) => c.items[i] = Item::Property(l),
         (Some(i), None) => {
@@ -419,8 +415,8 @@ pub(crate) fn set_single(c: &mut Component, name: &str, line: Option<Line>) {
 
 /// Every line named `name` replaced by `line` (at the first one's place).
 fn set_all(c: &mut Component, name: &str, line: Option<Line>) {
-    let at = c.items.iter().position(|i| matches!(i, Item::Property(l) if l.name() == name));
-    c.items.retain(|i| !matches!(i, Item::Property(l) if l.name() == name));
+    let at = c.items.iter().position(|i| matches!(i, Item::Property(l) if l.is(name)));
+    c.items.retain(|i| !matches!(i, Item::Property(l) if l.is(name)));
     if let Some(l) = line {
         let at = at.unwrap_or_else(|| insert_at(c, name));
         c.items.insert(at, Item::Property(l));
@@ -450,7 +446,7 @@ fn replace_list<T>(
         .items
         .iter()
         .map(|i| match i {
-            Item::Property(l) if l.name() == name => Some(read(c, l)),
+            Item::Property(l) if l.is(name) => Some(read(c, l)),
             _ => None,
         })
         .collect();
@@ -475,7 +471,7 @@ fn replace_list<T>(
     }
     // A dropped line's label goes too, unless its group still holds a line.
     let group_of = |i: &Item| match i {
-        Item::Property(l) => l.group().map(|g| (g.to_ascii_lowercase(), l.name() == "X-ABLABEL")),
+        Item::Property(l) => l.group().map(|g| (g.to_ascii_lowercase(), l.is("X-ABLABEL"))),
         _ => None,
     };
     for g in &dropped {
@@ -492,11 +488,11 @@ fn replace_list<T>(
     let mut k = keep.into_iter();
     c.items.retain(|_| k.next().unwrap_or(true));
     let mut at = insert_at(c, name);
-    if !c.items.iter().any(|i| matches!(i, Item::Property(l) if l.name() == name)) {
+    if !c.items.iter().any(|i| matches!(i, Item::Property(l) if l.is(name))) {
         // No lines of this kind left: after the name lines, or at the end.
         at = ["ORG", "N", "FN"]
             .iter()
-            .find_map(|n| c.items.iter().rposition(|i| matches!(i, Item::Property(l) if l.name() == *n)))
+            .find_map(|n| c.items.iter().rposition(|i| matches!(i, Item::Property(l) if l.is(n))))
             .map_or(c.items.len(), |p| p + 1);
     }
     for w in left {

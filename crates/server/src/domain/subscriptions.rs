@@ -159,16 +159,6 @@ pub async fn record_failure(pool: &PgPool, collection: Uuid, reason: &str) -> Re
     Ok(())
 }
 
-/// Ask for a refresh at the next round (the page's "refresh now" runs one
-/// itself; this is for the schedule).
-pub async fn wake(pool: &PgPool, collection: Uuid) -> Result<()> {
-    sqlx::query("UPDATE subscriptions SET next_at = now() WHERE collection_id = $1")
-        .bind(collection)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 /// What a replace changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Replaced {

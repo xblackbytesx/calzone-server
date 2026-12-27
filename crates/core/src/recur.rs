@@ -30,6 +30,7 @@ use calcard::icalendar::{ICalendar, ICalendarComponent, ICalendarComponentType, 
 use calcard::{Entry, Parser};
 use chrono::{Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone};
 
+use crate::edit::MAX_DURATION_DAYS;
 use crate::lines::{Document, Item};
 use crate::vtimezone::VZone;
 
@@ -148,6 +149,8 @@ pub fn expand(
             calcard::icalendar::dates::TimeOrDelta::Time(t) => {
                 zones.kind_of(comp, Field::End, &mut out.warnings).or(&start_kind).interpret(t.naive_local())
             }
+            // A length no event has (calcard reads any number) is none.
+            calcard::icalendar::dates::TimeOrDelta::Delta(d) if d.num_days().abs() > MAX_DURATION_DAYS => start,
             calcard::icalendar::dates::TimeOrDelta::Delta(d) => start_kind.interpret(start_wall + *d),
         };
         let overridden = has(comp, &ICalendarProperty::RecurrenceId);
@@ -187,7 +190,7 @@ fn calcard_copy(doc: &Document) -> String {
             if let Item::Component(c) = item
                 && matches!(c.name.as_str(), "VEVENT" | "VTODO" | "VJOURNAL")
             {
-                c.items.retain(|i| !matches!(i, Item::Property(l) if l.name() == "SEQUENCE"));
+                c.items.retain(|i| !matches!(i, Item::Property(l) if l.is("SEQUENCE")));
                 let tzid = c
                     .property("DTSTART")
                     .filter(|l| !l.value().trim().ends_with(['Z', 'z']))
@@ -195,7 +198,7 @@ fn calcard_copy(doc: &Document) -> String {
                 let Some(tzid) = tzid else { continue };
                 for i in c.items.iter_mut() {
                     if let Item::Property(l) = i
-                        && l.name() == "RRULE"
+                        && l.is("RRULE")
                         && let Some(v) = wall_until(l.value(), &tzid, original)
                     {
                         *l = crate::lines::Line::new(format!("RRULE:{v}"));

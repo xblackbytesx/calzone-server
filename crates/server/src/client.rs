@@ -14,9 +14,15 @@ use crate::AppState;
 pub struct ClientAddr(pub Option<IpAddr>);
 
 impl ClientAddr {
-    /// A throttle key for this address under a prefix.
+    /// A throttle key for this address under a prefix. IPv6 counts per /64:
+    /// one connection gets at least that much, so a guesser could otherwise
+    /// use a new address for every try. The log keeps the whole address.
     pub fn key(&self, prefix: &str) -> String {
-        match self.0 {
+        match self.0.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V6(ip)) => {
+                let [a, b, c, d, ..] = ip.segments();
+                format!("{prefix}:{a:x}:{b:x}:{c:x}:{d:x}::/64")
+            }
             Some(ip) => format!("{prefix}:{ip}"),
             None => format!("{prefix}:unknown"),
         }
@@ -58,5 +64,16 @@ mod tests {
         assert_eq!(forwarded_for(&h), "203.0.113.7".parse().ok());
         h.append("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
         assert_eq!(forwarded_for(&h), None, "garbage counts as unknown, not as the forged entry");
+    }
+
+    #[test]
+    fn budgets_are_per_address_and_per_ipv6_network() {
+        let key = |ip: &str| ClientAddr(ip.parse().ok()).key("web");
+        assert_eq!(key("203.0.113.7"), "web:203.0.113.7");
+        assert_eq!(key("::ffff:203.0.113.7"), key("203.0.113.7"), "the same client over a dual-stack socket");
+        assert_eq!(key("2001:db8:1:2::1"), "web:2001:db8:1:2::/64");
+        assert_eq!(key("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), key("2001:db8:1:2::1"));
+        assert_ne!(key("2001:db8:1:3::1"), key("2001:db8:1:2::1"));
+        assert_eq!(ClientAddr(None).key("web"), "web:unknown");
     }
 }

@@ -1,8 +1,7 @@
 //! Two-factor sign-in pages (decision 32): the code step after the
 //! passphrase, setup with a QR code, recovery codes, and turning it off.
-//! Wrong codes count against the same budgets as wrong passphrases.
-
-use std::time::Instant;
+//! Wrong codes count against the same budgets as wrong passphrases, on the
+//! settings page too.
 
 use askama::Template;
 use axum::Form;
@@ -12,11 +11,11 @@ use axum::http::header::SET_COOKIE;
 use axum::response::{IntoResponse, Redirect};
 use serde::Deserialize;
 
-use super::pages::{PER_ACCOUNT, PER_ADDRESS};
+use super::pages::{attempt, confirm_identity};
 use super::session::{self, PendingUser, SignedIn, WebUser};
 use super::{Nav, Page, WebError, html, i18n};
 use crate::AppState;
-use crate::audit::{self, Reason, Service};
+use crate::audit::Service;
 use crate::client::ClientAddr;
 use crate::domain::accounts;
 use crate::domain::two_factor::{self, Accepted, SecretKey};
@@ -66,17 +65,14 @@ pub async fn code(
         *r.status_mut() = status;
         Ok(r)
     };
-    let t = Instant::now();
-    let (addr_key, acct_key) = (addr.key("web"), budget_key(user.id()));
-    if st.throttle.blocked(&addr_key, PER_ADDRESS, t) || st.throttle.blocked(&acct_key, PER_ACCOUNT, t) {
+    let check = two_factor::check(&st.pool, key(&st)?, user.id(), &f.code, now());
+    let Some(found) = attempt(&st, &addr, &budget_key(user.id()), Service::Code, check).await? else {
         // Too many tries: this pending session is spent; start over later.
-        audit::auth_failure(Service::Code, Reason::Throttled, addr.0);
         accounts::end_session(&st.pool, &user.token).await?;
         return again(tr.code_too_many, StatusCode::TOO_MANY_REQUESTS);
-    }
-    match two_factor::check(&st.pool, key(&st)?, user.id(), &f.code, now()).await? {
+    };
+    match found {
         Some(how) => {
-            st.throttle.clear(&acct_key);
             let persistent = accounts::session_persistent(&st.pool, &user.token).await?;
             accounts::end_session(&st.pool, &user.token).await?;
             let token = accounts::create_session(&st.pool, user.id(), persistent).await?;
@@ -84,12 +80,7 @@ pub async fn code(
             Ok(([(SET_COOKIE, session::session_cookie(&token, st.cookie_secure, persistent))], Redirect::to(to))
                 .into_response())
         }
-        None => {
-            st.throttle.fail(&addr_key, t);
-            st.throttle.fail(&acct_key, t);
-            audit::auth_failure(Service::Code, Reason::Wrong, addr.0);
-            again(tr.code_wrong, StatusCode::UNAUTHORIZED)
-        }
+        None => again(tr.code_wrong, StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -141,8 +132,9 @@ pub async fn confirm(State(st): State<AppState>, SignedIn(user): SignedIn, Form(
 }
 
 /// New recovery codes, with a current code from the app to prove it is you.
-pub async fn new_codes(State(st): State<AppState>, user: WebUser, Form(f): Form<CodeForm>) -> Page {
-    if two_factor::check(&st.pool, key(&st)?, user.id(), &f.code, now()).await? != Some(Accepted::App) {
+pub async fn new_codes(State(st): State<AppState>, user: WebUser, addr: ClientAddr, Form(f): Form<CodeForm>) -> Page {
+    let check = two_factor::check(&st.pool, key(&st)?, user.id(), &f.code, now());
+    if confirm_identity(&st, &user, &addr, Service::Code, check).await? != Some(Accepted::App) {
         return Err(WebError::new(StatusCode::FORBIDDEN, i18n::a(user.lang).err_tf_wrong));
     }
     let codes = two_factor::new_recovery_codes(&st.pool, user.id()).await?;
@@ -157,13 +149,18 @@ pub struct OffForm {
 
 /// Turning it off needs the passphrase and a code, and is not possible for
 /// someone who must use it. Every session ends; the person logs in again.
-pub async fn turn_off(State(st): State<AppState>, user: WebUser, Form(f): Form<OffForm>) -> Page {
+pub async fn turn_off(State(st): State<AppState>, user: WebUser, addr: ClientAddr, Form(f): Form<OffForm>) -> Page {
     if st.two_factor.required_for(user.account.is_admin) {
         return Err(WebError::bad(i18n::a(user.lang).err_tf_required));
     }
-    if !accounts::passphrase_matches(&st.pool, user.id(), &f.passphrase).await?
-        || two_factor::check(&st.pool, key(&st)?, user.id(), &f.code, now()).await?.is_none()
-    {
+    let secret_key = key(&st)?;
+    let both = async {
+        if !accounts::passphrase_matches(&st.pool, user.id(), &f.passphrase).await? {
+            return Ok(None);
+        }
+        two_factor::check(&st.pool, secret_key, user.id(), &f.code, now()).await
+    };
+    if confirm_identity(&st, &user, &addr, Service::Code, both).await?.is_none() {
         return Err(WebError::new(StatusCode::FORBIDDEN, i18n::a(user.lang).err_tf_off_wrong));
     }
     two_factor::disable(&st.pool, user.id()).await?;

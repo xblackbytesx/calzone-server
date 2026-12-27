@@ -29,7 +29,7 @@ async fn render(pool: &PgPool, actor: Actor, c: &Collection) -> Result<String, D
     let bodies: Vec<String> = objects::all(pool, actor, c.id).await?.into_iter().map(|s| s.body).collect();
     Ok(match c.kind {
         CollectionKind::Calendar => {
-            let name = if c.display_name.is_empty() { &c.slug } else { &c.display_name };
+            let name = c.label();
             let (text, broken) = assemble_calendar(name, &bodies);
             if broken > 0 {
                 tracing::warn!(collection = %c.id, broken, "export: stored objects that do not parse were left out");
@@ -46,24 +46,27 @@ async fn render(pool: &PgPool, actor: Actor, c: &Collection) -> Result<String, D
 pub async fn everything(pool: &PgPool, actor: Actor) -> Result<Vec<u8>, DomainError> {
     let mut all = collections::visible(pool, actor, CollectionKind::Calendar).await?;
     all.extend(collections::visible(pool, actor, CollectionKind::AddressBook).await?);
-    let mut buf = std::io::Cursor::new(Vec::new());
-    {
-        let mut z = zip::ZipWriter::new(&mut buf);
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for c in &all {
-            let text = render(pool, actor, c).await?;
-            let (ext, _) = ext(c.kind);
-            let path = if c.owner_id == actor {
-                format!("{}.{ext}", c.slug)
-            } else {
-                format!("shared/{}/{}.{ext}", c.owner_name, c.slug)
-            };
-            z.start_file(path, opts).map_err(zip_error)?;
-            z.write_all(text.as_bytes()).map_err(|e| zip_error(e.into()))?;
-        }
-        z.finish().map_err(zip_error)?;
+    let mut files = Vec::with_capacity(all.len());
+    for c in &all {
+        let (ext, _) = ext(c.kind);
+        let path = if c.owner_id == actor {
+            format!("{}.{ext}", c.slug)
+        } else {
+            format!("shared/{}/{}.{ext}", c.owner_name, c.slug)
+        };
+        files.push((path, render(pool, actor, c).await?));
     }
-    Ok(buf.into_inner())
+    tokio::task::spawn_blocking(move || pack(files)).await.expect("packing task").map_err(zip_error)
+}
+
+fn pack(files: Vec<(String, String)>) -> zip::result::ZipResult<Vec<u8>> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (path, text) in files {
+        z.start_file(path, opts)?;
+        z.write_all(text.as_bytes())?;
+    }
+    Ok(z.finish()?.into_inner())
 }
 
 fn zip_error(e: zip::result::ZipError) -> DomainError {

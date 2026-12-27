@@ -171,6 +171,20 @@ pub async fn finish(
     Ok(())
 }
 
+/// An import that broke off without closing its report: closed as failed,
+/// with the counts it last saved. Left running it would keep the person
+/// from starting another.
+pub async fn close_broken(pool: &PgPool, id: Uuid, message: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE imports SET status = 'failed', message = $2, finished_at = now() WHERE id = $1 AND status = 'running'",
+    )
+    .bind(id)
+    .bind(message)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// At startup: imports that were running when the server stopped.
 pub async fn mark_interrupted(pool: &PgPool) -> Result<u64> {
     let r = sqlx::query("UPDATE imports SET status = 'interrupted', finished_at = now() WHERE status = 'running'")

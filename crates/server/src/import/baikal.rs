@@ -66,8 +66,27 @@ pub fn check_url(url: &str) -> Result<Url, String> {
     Ok(u)
 }
 
+/// An address the source gave (a link or a redirect), as it may be asked:
+/// on the host the person typed, and over https when they typed that. The
+/// requests carry their password, so it never goes to another host or in
+/// the clear. `None`: somewhere else.
+fn on_source(base: &Url, url: &Url) -> Option<Url> {
+    if url.host_str() != base.host_str() || !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let mut url = url.clone();
+    if base.scheme() == "https" && url.scheme() == "http" {
+        // A server behind an https proxy often writes its own links as http.
+        url.set_scheme("https").ok()?;
+        url.set_port(base.port()).ok()?;
+    }
+    Some(url)
+}
+
 struct Client {
     http: reqwest::Client,
+    /// The address the person typed (see [`on_source`]).
+    base: Url,
     user: String,
     password: String,
     challenge: Option<Challenge>,
@@ -148,7 +167,8 @@ impl Client {
         depth: &str,
         body: &str,
     ) -> Result<(Url, StatusCode, Vec<u8>), Stop> {
-        let mut url = url.clone();
+        let elsewhere = || Stop::Message("The server redirected somewhere else; use its final address.".into());
+        let mut url = on_source(&self.base, url).ok_or_else(elsewhere)?;
         let mut redirects = 0;
         let mut retried_auth = false;
         loop {
@@ -184,18 +204,14 @@ impl Client {
                     .get(LOCATION)
                     .and_then(|l| l.to_str().ok())
                     .and_then(|l| url.join(l).ok())
-                    .filter(|n| n.host_str() == url.host_str() && matches!(n.scheme(), "http" | "https"));
+                    .and_then(|n| on_source(&self.base, &n));
                 match next {
                     Some(n) if redirects < MAX_REDIRECTS => {
                         redirects += 1;
                         url = n;
                         continue;
                     }
-                    _ => {
-                        return Err(Stop::Message(
-                            "The server redirected somewhere else; use its final address.".into(),
-                        ));
-                    }
+                    _ => return Err(elsewhere()),
                 }
             }
             let bytes = resp.bytes().await.map_err(unreachable)?.to_vec();
@@ -266,7 +282,14 @@ impl Run {
 
     async fn baikal_inner(&mut self, source: Source) -> Result<(), Stop> {
         let base = check_url(&source.url).map_err(Stop::Message)?;
-        let mut c = Client { http: client(), user: source.user, password: source.password, challenge: None, nc: 0 };
+        let mut c = Client {
+            http: client(),
+            base: base.clone(),
+            user: source.user,
+            password: source.password,
+            challenge: None,
+            nc: 0,
+        };
         let remotes = discover(&mut c, &base).await?;
         if remotes.is_empty() {
             return Err(Stop::Message("No calendars or address books were found for this account.".into()));
@@ -486,5 +509,17 @@ mod tests {
         assert_eq!(color("#FF8800FF").as_deref(), Some("#ff8800"));
         assert_eq!(color("red"), None);
         assert!(same(&Url::parse("https://x/a/").unwrap(), &Url::parse("https://x/a").unwrap()));
+    }
+
+    #[test]
+    fn the_password_stays_with_the_source() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let base = u("https://dav.example/baikal/");
+        let ok = |s: &str| on_source(&base, &u(s)).map(|u| u.to_string());
+        assert_eq!(ok("https://dav.example/cal/").as_deref(), Some("https://dav.example/cal/"));
+        assert_eq!(ok("http://dav.example/cal/").as_deref(), Some("https://dav.example/cal/"), "never in the clear");
+        assert_eq!(ok("https://evil.example/cal/"), None);
+        let plain = u("http://dav.example:8080/");
+        assert_eq!(on_source(&plain, &u("https://dav.example/")).unwrap().scheme(), "https", "up is fine");
     }
 }
