@@ -3,12 +3,12 @@
 //! never touches the database itself.
 
 use argon2::Argon2;
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use base64::Engine as _;
 use chrono::{Duration, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -28,8 +28,9 @@ const DUMMY_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ";
 
 fn hash_blocking(passphrase: &str) -> String {
-    let salt = SaltString::generate(&mut OsRng);
-    Argon2::default().hash_password(passphrase.as_bytes(), &salt).expect("argon2 hashing").to_string()
+    // With a fresh random salt.
+    let hash: PasswordHash = Argon2::default().hash_password(passphrase.as_bytes()).expect("argon2 hashing");
+    hash.to_string()
 }
 
 fn verify_blocking(passphrase: &str, stored: &str) -> bool {
@@ -95,12 +96,12 @@ const ACCOUNT_COLUMNS: &str = "id, kind, name, display_name, disabled, is_admin,
 /// Every user and group, users first, by name.
 pub async fn list(pool: &PgPool) -> Result<Vec<Account>> {
     let sql = format!("SELECT {ACCOUNT_COLUMNS} FROM principals ORDER BY kind DESC, name");
-    Ok(sqlx::query_as(&sql).fetch_all(pool).await?)
+    Ok(sqlx::query_as(AssertSqlSafe(sql)).fetch_all(pool).await?)
 }
 
 pub async fn get(pool: &PgPool, id: Uuid) -> Result<Account> {
     let sql = format!("SELECT {ACCOUNT_COLUMNS} FROM principals WHERE id = $1");
-    sqlx::query_as(&sql).bind(id).fetch_optional(pool).await?.ok_or(DomainError::NotFound)
+    sqlx::query_as(AssertSqlSafe(sql)).bind(id).fetch_optional(pool).await?.ok_or(DomainError::NotFound)
 }
 
 /// The user id for a name and passphrase. None for every failure: unknown,
@@ -235,7 +236,7 @@ pub async fn session_user(pool: &PgPool, token: &str) -> Result<Option<Account>>
         "SELECT {ACCOUNT_COLUMNS} FROM web_sessions s JOIN principals p ON p.id = s.principal_id
          WHERE s.token_sha256 = $1 AND s.expires_at > now() AND NOT p.disabled AND p.kind = 'user' AND s.verified"
     );
-    Ok(sqlx::query_as(&sql).bind(token_hash(token)).fetch_optional(pool).await?)
+    Ok(sqlx::query_as(AssertSqlSafe(sql)).bind(token_hash(token)).fetch_optional(pool).await?)
 }
 
 /// The user behind a pending (passphrase only) session.
@@ -244,7 +245,7 @@ pub async fn pending_user(pool: &PgPool, token: &str) -> Result<Option<Account>>
         "SELECT {ACCOUNT_COLUMNS} FROM web_sessions s JOIN principals p ON p.id = s.principal_id
          WHERE s.token_sha256 = $1 AND s.expires_at > now() AND NOT p.disabled AND p.kind = 'user' AND NOT s.verified"
     );
-    Ok(sqlx::query_as(&sql).bind(token_hash(token)).fetch_optional(pool).await?)
+    Ok(sqlx::query_as(AssertSqlSafe(sql)).bind(token_hash(token)).fetch_optional(pool).await?)
 }
 
 pub async fn end_session(pool: &PgPool, token: &str) -> Result<()> {
@@ -264,5 +265,10 @@ mod tests {
         assert!(!verify_blocking("wrong", &h));
         assert!(!verify_blocking("x", "not a hash"));
         assert!(PasswordHash::new(DUMMY_HASH).is_ok(), "the timing dummy must parse");
+        // Made by argon2 0.5: a library upgrade must not lock anyone out.
+        let old = "$argon2id$v=19$m=19456,t=2,p=1$Y2Fsem9uZS1waW4tc2FsdA$X22YQfhPJb0uo4qH73mO8YWZsIl15Qo/Cf8LpnTyiKI";
+        assert!(verify_blocking("correct horse battery", old));
+        assert!(!verify_blocking("correct horse batterz", old));
+        assert_eq!(h.split('$').nth(3), old.split('$').nth(3), "the same cost");
     }
 }

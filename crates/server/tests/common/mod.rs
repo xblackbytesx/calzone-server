@@ -27,7 +27,7 @@ impl Db {
         };
         let admin = PgPoolOptions::new().max_connections(1).connect(&base).await.unwrap();
         let name = format!("calzone_test_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE DATABASE {name}")).execute(&admin).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"))).execute(&admin).await.unwrap();
         let url = format!("{}/{name}", base.rsplit_once('/').unwrap().0);
         let pool = PgPoolOptions::new().max_connections(8).connect(&url).await.unwrap();
         MIGRATOR.run(&pool).await.unwrap();
@@ -52,7 +52,10 @@ impl Db {
     /// Drop the database. Call at the end of every test.
     pub async fn drop(self) {
         self.pool.close().await;
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name)).execute(&self.admin).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name)))
+            .execute(&self.admin)
+            .await
+            .unwrap();
     }
 }
 

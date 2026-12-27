@@ -13,8 +13,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
-# 0.32 is the series on libsqlite3-sys 0.30, which sqlx 0.8 keeps in the
-# graph (Cargo checks `links` across optional dependencies). Both move
-# together when sqlx 0.9 comes (decision 44). Bundled: the phone's own
-# SQLite version never matters.
-rusqlite = { version = "0.32", features = ["bundled"] }
+# 0.43 is the series on libsqlite3-sys 0.40, the newest that sqlx 0.9 (which
+# keeps it in the graph, `links` counting even when unused) allows: move the
+# two together (decision 61). Bundled: the phone's own SQLite version never
+# matters.
+rusqlite = { version = "0.43", features = ["bundled"] }

@@ -95,7 +95,7 @@ pub async fn fetch(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<Fetched, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_tls();
     let mut url = url.clone();
     for _ in 0..=MAX_REDIRECTS {
         let host = url.host_str().ok_or("no host")?.to_string();

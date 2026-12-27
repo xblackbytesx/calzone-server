@@ -32,7 +32,7 @@ struct Http {
 
 impl Http {
     fn new(base: &str) -> Arc<Http> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        calzone_server::install_tls();
         Arc::new(Http {
             base: base.to_string(),
             token: Mutex::new(None),

@@ -512,7 +512,7 @@ async fn push_server() -> (String, Inbox) {
 /// A phone's WebPush keys: the secret, and the public key and auth secret
 /// it registers (base64url).
 fn phone_keys() -> (p256::SecretKey, String, [u8; 16]) {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     let secret = loop {
         let mut b = [0u8; 32];
         getrandom::fill(&mut b).unwrap();
@@ -520,7 +520,7 @@ fn phone_keys() -> (p256::SecretKey, String, [u8; 16]) {
             break k;
         }
     };
-    let public = URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes());
+    let public = URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes());
     let mut auth = [0u8; 16];
     getrandom::fill(&mut auth).unwrap();
     (secret, public, auth)
@@ -529,15 +529,15 @@ fn phone_keys() -> (p256::SecretKey, String, [u8; 16]) {
 /// RFC 8291 from the phone's side: what the push says.
 fn decrypt(secret: &p256::SecretKey, auth: &[u8; 16], body: &[u8]) -> Notice {
     use aes_gcm::aead::{Aead, KeyInit};
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     let salt = &body[..16];
     let id_len = body[20] as usize;
     let server = p256::PublicKey::from_sec1_bytes(&body[21..21 + id_len]).unwrap();
     let sealed = &body[21 + id_len..];
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), server.as_affine());
     let mut info = b"WebPush: info\0".to_vec();
-    info.extend_from_slice(secret.public_key().to_encoded_point(false).as_bytes());
-    info.extend_from_slice(server.to_encoded_point(false).as_bytes());
+    info.extend_from_slice(secret.public_key().to_sec1_point(false).as_bytes());
+    info.extend_from_slice(server.to_sec1_point(false).as_bytes());
     let mut ikm = [0u8; 32];
     hkdf::Hkdf::<sha2::Sha256>::new(Some(auth), shared.raw_secret_bytes()).expand(&info, &mut ikm).unwrap();
     let prk = hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), &ikm);
@@ -545,7 +545,7 @@ fn decrypt(secret: &p256::SecretKey, auth: &[u8; 16], body: &[u8]) -> Notice {
     prk.expand(b"Content-Encoding: aes128gcm\0", &mut cek).unwrap();
     prk.expand(b"Content-Encoding: nonce\0", &mut nonce).unwrap();
     let plain =
-        aes_gcm::Aes128Gcm::new_from_slice(&cek).unwrap().decrypt(aes_gcm::Nonce::from_slice(&nonce), sealed).unwrap();
+        aes_gcm::Aes128Gcm::new_from_slice(&cek).unwrap().decrypt(&aes_gcm::Nonce::from(nonce), sealed).unwrap();
     let end = plain.iter().rposition(|&b| b == 2).unwrap();
     serde_json::from_slice(&plain[..end]).unwrap()
 }

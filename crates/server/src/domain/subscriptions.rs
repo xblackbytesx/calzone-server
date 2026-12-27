@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use super::objects::{Precondition, delete_in, lock_for_refresh, prepare, store};
@@ -74,7 +74,7 @@ pub async fn get(pool: &PgPool, actor: Actor, collection: Uuid) -> Result<Subscr
 
 async fn by_id(pool: &PgPool, collection: Uuid) -> Result<Subscription> {
     let row: Option<Subscription> =
-        sqlx::query_as(&format!("SELECT {COLUMNS} FROM subscriptions WHERE collection_id = $1"))
+        sqlx::query_as(AssertSqlSafe(format!("SELECT {COLUMNS} FROM subscriptions WHERE collection_id = $1")))
             .bind(collection)
             .fetch_optional(pool)
             .await?;
@@ -83,11 +83,11 @@ async fn by_id(pool: &PgPool, collection: Uuid) -> Result<Subscription> {
 
 /// Due for a refresh now, oldest first.
 pub async fn due(pool: &PgPool, limit: i64) -> Result<Vec<Subscription>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM subscriptions s WHERE next_at <= now()
            AND EXISTS (SELECT 1 FROM collections c JOIN principals o ON o.id = c.owner_id WHERE c.id = s.collection_id AND NOT o.disabled)
          ORDER BY next_at LIMIT $1"
-    ))
+    )))
     .bind(limit)
     .fetch_all(pool)
     .await?)

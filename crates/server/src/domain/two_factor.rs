@@ -25,7 +25,7 @@ const ALPHABET: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
 
 /// The 6-digit code for one time step.
 pub fn code_at(secret: &[u8], step: i64) -> u32 {
-    let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(secret).expect("hmac takes any key length");
+    let mut mac = Hmac::<Sha1>::new_from_slice(secret).expect("hmac takes any key length");
     mac.update(&(step as u64).to_be_bytes());
     let h = mac.finalize().into_bytes();
     let off = (h[19] & 0x0f) as usize;
@@ -74,19 +74,16 @@ fn encrypt(key: &SecretKey, user: Uuid, plain: &[u8]) -> Vec<u8> {
     let cipher = Aes256Gcm::new_from_slice(key).expect("32-byte key");
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).expect("the OS random source works");
-    let ct = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad: user.as_bytes() }).expect("aes-gcm");
+    let ct = cipher.encrypt(&Nonce::from(nonce), Payload { msg: plain, aad: user.as_bytes() }).expect("aes-gcm");
     [nonce.as_slice(), &ct].concat()
 }
 
 /// None when the key is not the one it was stored with (or the row was
 /// tampered with): the person has to set two-factor up again.
 fn decrypt(key: &SecretKey, user: Uuid, stored: &[u8]) -> Option<Vec<u8>> {
-    if stored.len() < 12 {
-        return None;
-    }
+    let (nonce, ct) = stored.split_first_chunk::<12>()?;
     let cipher = Aes256Gcm::new_from_slice(key).ok()?;
-    let (nonce, ct) = stored.split_at(12);
-    cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: user.as_bytes() }).ok()
+    cipher.decrypt(&Nonce::from(*nonce), Payload { msg: ct, aad: user.as_bytes() }).ok()
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {
@@ -320,6 +317,16 @@ mod tests {
         assert_eq!(matching_step(s, &prev, t), Some(step_at(t) - 1));
         assert_eq!(matching_step(s, &old, t), None, "two steps old is too old");
         assert_eq!(matching_step(s, "12345", t), None);
+    }
+
+    /// Sealed by aes-gcm 0.10: a library upgrade must still open it.
+    #[test]
+    fn opens_what_older_versions_sealed() {
+        let hex = "09090909090909090909090916b7b7a08bc6f6599952fa0ad5de96e9e3885ac3d17ea8be482f58e1bcf4ca3e83b70e67";
+        let sealed: Vec<u8> =
+            (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let got = decrypt(&[7; 32], Uuid::from_bytes([5; 16]), &sealed);
+        assert_eq!(got.as_deref(), Some(&b"12345678901234567890"[..]));
     }
 
     #[test]

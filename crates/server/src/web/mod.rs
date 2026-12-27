@@ -409,7 +409,7 @@ pub fn color_input(c: Option<&str>) -> String {
             s.push(x);
             s
         }),
-        6 | 8 => format!("#{}", &c[..6].to_ascii_lowercase()),
+        6 | 8 => format!("#{}", c[..6].to_ascii_lowercase()),
         _ => "#3a7bd5".into(),
     }
 }

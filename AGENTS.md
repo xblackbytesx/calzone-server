@@ -225,8 +225,8 @@ it, for the web and the phone), `quickadd` (parse, Lang), `card` (read, apply,
 new_card), `feed` (object_for_feed, publish: full or busy-only). Per-user items: VALARM, `X-MOZ-LASTACK`, `X-MOZ-SNOOZE-TIME`
 and `X-MOZ-SNOOZE-TIME-*`; `X-MOZ-GENERATION` stays shared.
 
-Pins follow wordwarz-server unless a decision here says otherwise: rust 1.92,
-axum 0.8, sqlx 0.8, askama 0.16, reqwest 0.13 on rustls/ring, Postgres 17,
+Pins follow wordwarz-server unless a decision here says otherwise: rust 1.100.1,
+axum 0.8, sqlx 0.9, askama 0.16, reqwest 0.13 on rustls/ring, Postgres 17,
 HTMX 2.0.4 vendored (`crates/server/static/htmx.min.js`, sha256
 `e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447`, the
 same file as Converge), UniFFI 0.32.
@@ -250,7 +250,7 @@ tag equals `[workspace.package] version`, pushes the amd64 + arm64 image to
 `ghcr.io/xblackbytesx/calzone-server` and creates the GitHub release. No
 secrets needed beyond the built-in `GITHUB_TOKEN`.
 
-Agent sandbox fallback (no Docker): rustup toolchain `1.92.0`, a scratch
+Agent sandbox fallback (no Docker): rustup toolchain `1.100.1`, a scratch
 `CARGO_TARGET_DIR` outside the repo, and a throwaway Postgres 17 from the
 zonky embedded-postgres binaries; point `CALZONE_TEST_DATABASE_URL` at its
 `postgres` database. Integration tests create and drop their own database
@@ -1627,6 +1627,24 @@ Settled 2026-11-06:
       timing notes (0387); `chrono` and `chrono-tz` are unmaintained
       (0543, 0555) and calcard and sqlx are built on them. `rsa` (2023-0071)
       is in the lock file only, never compiled.
+
+61. **Rust 1.100.1 and the libraries that waited for it, released as
+    0.11.2 (2026-12-27).**
+    Closes every open advisory of decision 60 but the three "no longer
+    maintained" ones (`chrono`, `chrono-tz`, `basic-toml`; the last runs
+    at build time only).
+    - **sqlx 0.9 and rusqlite 0.43 move together** (revises decision 44):
+      sqlx 0.9.1 allows `libsqlite3-sys` below 0.41, so 0.43 is the newest
+      rusqlite that fits. SQL put together at run time is wrapped in
+      `AssertSqlSafe`: only ever constants of ours, values are always
+      bound.
+    - **The crypto crates move as one set** (`argon2` 0.6, `aes-gcm` 0.11,
+      `p256` 0.14, `hkdf`, `hmac` 0.13, `sha1`, `sha2`, `md-5` 0.11).
+      Two tests hold a passphrase hash and a two-factor secret made by the
+      versions before, so an upgrade can never lock anyone out.
+    - **TLS stays on ring** although rustls 0.23.48 marks it deprecated:
+      that is about post-quantum key exchange only, and aws-lc needs cmake
+      in every image. One place: `install_tls`.
 
 ## Roadmap
 

@@ -4,8 +4,8 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use sqlx::types::Json;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use super::{Actor, DomainError, Result};
@@ -195,20 +195,21 @@ pub async fn mark_interrupted(pool: &PgPool) -> Result<u64> {
 
 /// One report, if the actor may see it.
 pub async fn get(pool: &PgPool, actor: Actor, id: Uuid) -> Result<Import> {
-    let row: Option<Row> =
-        sqlx::query_as(&format!("{SELECT} WHERE i.id = $1 AND (i.principal_id = $2 OR i.started_by = $2)"))
-            .bind(id)
-            .bind(actor)
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<Row> = sqlx::query_as(AssertSqlSafe(format!(
+        "{SELECT} WHERE i.id = $1 AND (i.principal_id = $2 OR i.started_by = $2)"
+    )))
+    .bind(id)
+    .bind(actor)
+    .fetch_optional(pool)
+    .await?;
     row.map(from_row).ok_or(DomainError::NotFound)
 }
 
 /// The actor's recent reports, newest first.
 pub async fn recent(pool: &PgPool, actor: Actor, limit: i64) -> Result<Vec<Import>> {
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!(
         "{SELECT} WHERE i.principal_id = $1 OR i.started_by = $1 ORDER BY i.created_at DESC LIMIT $2"
-    ))
+    )))
     .bind(actor)
     .bind(limit)
     .fetch_all(pool)

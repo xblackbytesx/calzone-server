@@ -106,9 +106,7 @@ struct Remote {
 }
 
 fn client() -> reqwest::Client {
-    // reqwest is built without a default crypto provider (aws-lc needs cmake
-    // everywhere); ring is installed once, before any client exists.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_tls();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))

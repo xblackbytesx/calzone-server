@@ -1,6 +1,6 @@
 # Builds calzone-ffi for Android (cargo-ndk) plus its Kotlin bindings:
 # make android-core. The app (../calzone) reads the result from dist/.
-FROM rust:1.92-bookworm
+FROM rust:1.100.1-bookworm
 
 ARG NDK_VERSION=r27d
 ARG CARGO_NDK_VERSION=4.1.2

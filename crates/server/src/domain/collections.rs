@@ -1,6 +1,6 @@
 //! Calendars and address books, and the grants that share them.
 
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use super::access::{self, Access};
@@ -168,7 +168,7 @@ pub async fn get(pool: &PgPool, actor: Actor, id: Uuid) -> Result<Collection> {
         "SELECT {COLUMNS}, ({}) FROM collections c JOIN principals o ON o.id = c.owner_id WHERE c.id = $2",
         access::level_sql("$1")
     );
-    let row: Option<Row> = sqlx::query_as(&sql).bind(actor).bind(id).fetch_optional(pool).await?;
+    let row: Option<Row> = sqlx::query_as(AssertSqlSafe(sql)).bind(actor).bind(id).fetch_optional(pool).await?;
     row.and_then(from_row).ok_or(DomainError::NotFound)
 }
 
@@ -179,8 +179,12 @@ pub async fn by_path(pool: &PgPool, actor: Actor, owner: &str, slug: &str) -> Re
          WHERE o.name = $2 AND c.slug = $3",
         access::level_sql("$1")
     );
-    let row: Option<Row> =
-        sqlx::query_as(&sql).bind(actor).bind(owner.to_ascii_lowercase()).bind(slug).fetch_optional(pool).await?;
+    let row: Option<Row> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(actor)
+        .bind(owner.to_ascii_lowercase())
+        .bind(slug)
+        .fetch_optional(pool)
+        .await?;
     row.and_then(from_row).ok_or(DomainError::NotFound)
 }
 
@@ -193,7 +197,7 @@ pub async fn visible(pool: &PgPool, actor: Actor, kind: CollectionKind) -> Resul
          ) v WHERE v.lvl IS NOT NULL ORDER BY v.lvl DESC, v.name, v.slug",
         access::level_sql("$1")
     );
-    let rows: Vec<Row> = sqlx::query_as(&sql).bind(actor).bind(kind.as_str()).fetch_all(pool).await?;
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(sql)).bind(actor).bind(kind.as_str()).fetch_all(pool).await?;
     Ok(rows.into_iter().filter_map(from_row).collect())
 }
 
@@ -212,25 +216,25 @@ pub async fn start_over(pool: &PgPool) -> Result<u64> {
     // Each collection shifts by its own sequence plus the gap, so new
     // numbers never meet old ones (no unique clash mid-update).
     let shift = format!("c.sequence + {RESYNC_GAP}");
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "UPDATE changes ch SET sequence = ch.sequence + {shift} FROM collections c WHERE ch.collection_id = c.id"
-    ))
+    )))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "UPDATE objects o SET revision = o.revision + {shift} FROM collections c WHERE o.collection_id = c.id"
-    ))
+    )))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "UPDATE object_history h SET after_revision = h.after_revision + {shift}
          FROM collections c WHERE h.collection_id = c.id AND h.after_revision IS NOT NULL"
-    ))
+    )))
     .execute(&mut *tx)
     .await?;
-    let n = sqlx::query(&format!(
+    let n = sqlx::query(AssertSqlSafe(format!(
         "UPDATE collections SET floor = sequence + {RESYNC_GAP}, sequence = 2 * sequence + {RESYNC_GAP}"
-    ))
+    )))
     .execute(&mut *tx)
     .await?
     .rows_affected();

@@ -200,7 +200,7 @@ pub async fn list(pool: &PgPool, actor: Actor, f: &Filter) -> Result<Vec<Book>> 
             contacts,
         });
     }
-    out.sort_by(|a, b| (!a.own, sort_key(&a.name)).cmp(&(!b.own, sort_key(&b.name))));
+    out.sort_by_key(|x| (!x.own, sort_key(&x.name)));
     Ok(out)
 }
 
@@ -211,7 +211,7 @@ pub async fn books(pool: &PgPool, actor: Actor) -> Result<Vec<(Uuid, String)>> {
         .into_iter()
         .map(|c| (c.owner_id != actor, c.label().to_string(), c.id))
         .collect();
-    v.sort_by(|a, b| (a.0, sort_key(&a.1)).cmp(&(b.0, sort_key(&b.1))));
+    v.sort_by_key(|x| (x.0, sort_key(&x.1)));
     Ok(v.into_iter().map(|(_, n, id)| (id, n)).collect())
 }
 
@@ -281,7 +281,7 @@ pub async fn duplicates(pool: &PgPool, actor: Actor) -> Result<Vec<DupBook>> {
             groups,
         });
     }
-    out.sort_by(|a, b| (!a.own, sort_key(&a.name)).cmp(&(!b.own, sort_key(&b.name))));
+    out.sort_by_key(|x| (!x.own, sort_key(&x.name)));
     Ok(out)
 }
 
@@ -545,7 +545,7 @@ pub async fn writable_books(pool: &PgPool, actor: Actor) -> Result<Vec<(Uuid, St
         .filter(|c| c.access.can_write())
         .map(|c| (c.owner_id != actor, c.label().to_string(), c.id))
         .collect();
-    v.sort_by(|a, b| (a.0, sort_key(&a.1)).cmp(&(b.0, sort_key(&b.1))));
+    v.sort_by_key(|x| (x.0, sort_key(&x.1)));
     Ok(v.into_iter().map(|(_, n, id)| (id, n)).collect())
 }
 

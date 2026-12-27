@@ -2,7 +2,7 @@
 //! grant to the actor directly or to a group the actor belongs to. A
 //! disabled actor reaches nothing.
 
-use sqlx::PgExecutor;
+use sqlx::{AssertSqlSafe, PgExecutor};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,6 +62,7 @@ pub(crate) fn from_number(n: Option<i32>) -> Option<Access> {
 /// The actor's access to one collection, or None.
 pub async fn of(db: impl PgExecutor<'_>, actor: Uuid, collection: Uuid) -> sqlx::Result<Option<Access>> {
     let sql = format!("SELECT ({}) FROM collections c WHERE c.id = $2", level_sql("$1"));
-    let n: Option<Option<i32>> = sqlx::query_scalar(&sql).bind(actor).bind(collection).fetch_optional(db).await?;
+    let n: Option<Option<i32>> =
+        sqlx::query_scalar(AssertSqlSafe(sql)).bind(actor).bind(collection).fetch_optional(db).await?;
     Ok(n.and_then(from_number))
 }

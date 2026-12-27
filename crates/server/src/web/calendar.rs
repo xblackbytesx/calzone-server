@@ -59,7 +59,7 @@ async fn writable(st: &AppState, user: &WebUser) -> Result<Vec<Cal>, WebError> {
             ))
         })
         .collect();
-    out.sort_by(|a, b| (a.0, a.1, a.2.name.to_lowercase()).cmp(&(b.0, b.1, b.2.name.to_lowercase())));
+    out.sort_by_key(|x| (x.0, x.1, x.2.name.to_lowercase()));
     Ok(out.into_iter().map(|x| x.2).collect())
 }
 
@@ -112,7 +112,7 @@ async fn list_rows(st: &AppState, user: &WebUser) -> Result<Vec<ListRow>, WebErr
             )
         })
         .collect();
-    rows.sort_by(|a, b| (a.0, a.1, a.2.name.to_lowercase()).cmp(&(b.0, b.1, b.2.name.to_lowercase())));
+    rows.sort_by_key(|x| (x.0, x.1, x.2.name.to_lowercase()));
     Ok(rows.into_iter().map(|r| r.2).collect())
 }
 

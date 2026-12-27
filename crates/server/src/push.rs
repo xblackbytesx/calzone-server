@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calzone_core::sync::{Changed, Notice, State};
-use sqlx::PgPool;
 use sqlx::postgres::PgListener;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use crate::domain::access::level_sql;
@@ -58,9 +58,7 @@ impl Settings {
 }
 
 fn client() -> reqwest::Client {
-    // reqwest is built without a default crypto provider (aws-lc needs cmake
-    // everywhere); ring is installed once, before any client exists.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_tls();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15))
@@ -158,15 +156,19 @@ impl Pending {
 
 /// Start listening (connected and subscribed before this returns, so no
 /// write after it is missed), then gather and send in the background until
-/// the process ends. A lost connection is retried.
+/// the process ends or the pool closes (which waits for the listener to let
+/// go of its connection). A lost connection is retried.
 pub async fn start(pool: PgPool, settings: Arc<Settings>) -> sqlx::Result<tokio::task::JoinHandle<()>> {
     let mut listener = PgListener::connect_with(&pool).await?;
     listener.listen(CHANNEL).await?;
     Ok(tokio::spawn(async move {
         loop {
-            if let Err(e) = run(&mut listener, &pool, &settings).await {
-                tracing::warn!(error = %e, "push: change notices interrupted; listening again");
-                tokio::time::sleep(Duration::from_secs(5)).await;
+            match run(&mut listener, &pool, &settings).await {
+                Ok(()) | Err(sqlx::Error::PoolClosed) => return,
+                Err(e) => {
+                    tracing::warn!(error = %e, "push: change notices interrupted; listening again");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
             }
         }
     }))
@@ -212,7 +214,8 @@ pub async fn send(pool: &PgPool, settings: &Settings, pending: &Pending) -> sqlx
         level_sql("d.principal_id")
     );
     type Row = (Uuid, String, String, String, Uuid, i64);
-    let rows: Vec<Row> = sqlx::query_as(&sql).bind(&collections).bind(&pc).bind(&pp).fetch_all(pool).await?;
+    let rows: Vec<Row> =
+        sqlx::query_as(AssertSqlSafe(sql)).bind(&collections).bind(&pc).bind(&pp).fetch_all(pool).await?;
     let mut targets: BTreeMap<Uuid, Target> = BTreeMap::new();
     for (device, url, key, auth, collection, state) in rows {
         targets

@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use calzone_core::birthdays::{self, Day, Entry, Occasion, Person};
 use calzone_core::card::{self, CardChange};
 use calzone_core::edit;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use super::access;
@@ -128,7 +128,7 @@ pub async fn books(pool: &PgPool, actor: Actor) -> Result<Vec<Book>> {
         lvl = access::level_sql("$1")
     );
     type Row = (Uuid, String, String, Uuid, String, String, i64, Option<i32>, bool, bool);
-    let rows: Vec<Row> = sqlx::query_as(&sql).bind(actor).fetch_all(pool).await?;
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(sql)).bind(actor).fetch_all(pool).await?;
     Ok(rows
         .into_iter()
         .map(|(id, display, slug, owner_id, owner_name, owner_display, sequence, lvl, _, skipped)| Book {

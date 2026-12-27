@@ -27,6 +27,16 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
+/// The crypto behind every outgoing TLS connection, installed once, before
+/// any client exists: reqwest is built without one. ring, not aws-lc (cmake
+/// in every build image). Deprecated upstream for its lack of post-quantum
+/// key exchange only (decision 61).
+pub fn install_tls() {
+    #[allow(deprecated)]
+    let ring = rustls::crypto::ring::default_provider();
+    let _ = ring.install_default();
+}
+
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 #[derive(Clone)]

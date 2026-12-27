@@ -10,7 +10,7 @@ use aes_gcm::{Aes128Gcm, Nonce};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
 use sha2::Sha256;
 
@@ -64,8 +64,8 @@ pub fn encrypt(keys: &DeviceKeys, plaintext: &[u8]) -> Vec<u8> {
 
 /// The deterministic core of [`encrypt`] (the RFC's test vector pins it).
 fn encrypt_with(keys: &DeviceKeys, plaintext: &[u8], server: &SecretKey, salt: [u8; 16]) -> Vec<u8> {
-    let ua_public = keys.public.to_encoded_point(false);
-    let as_public = server.public_key().to_encoded_point(false);
+    let ua_public = keys.public.to_sec1_point(false);
+    let as_public = server.public_key().to_sec1_point(false);
     let shared = p256::ecdh::diffie_hellman(server.to_nonzero_scalar(), keys.public.as_affine());
 
     // IKM = HKDF(auth_secret, ecdh_secret, "WebPush: info" || 0 || ua_public || as_public)
@@ -87,7 +87,7 @@ fn encrypt_with(keys: &DeviceKeys, plaintext: &[u8], server: &SecretKey, salt: [
     let mut record = plaintext.to_vec();
     record.push(2);
     let cipher = Aes128Gcm::new_from_slice(&cek).expect("16-byte key");
-    let sealed = cipher.encrypt(Nonce::from_slice(&nonce), record.as_slice()).expect("AES-GCM encrypts");
+    let sealed = cipher.encrypt(&Nonce::from(nonce), record.as_slice()).expect("AES-GCM encrypts");
 
     let mut body = Vec::with_capacity(16 + 4 + 1 + 65 + sealed.len());
     body.extend_from_slice(&salt);

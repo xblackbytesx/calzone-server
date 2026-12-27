@@ -125,7 +125,7 @@ Everything runs through `make` and Docker; no local toolchain needed.
 | `make image` / `make up` | build and run the production image locally |
 
 `AGENTS.md` is the project contract: architecture, decisions and
-invariants. Rust 1.92, axum, sqlx with Postgres, askama and HTMX.
+invariants. Rust 1.100, axum, sqlx with Postgres, askama and HTMX.
 
 ## License
 
